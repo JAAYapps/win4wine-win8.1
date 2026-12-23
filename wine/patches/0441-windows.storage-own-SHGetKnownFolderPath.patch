@@ -3,8 +3,8 @@ Subject: [PATCH] windows.storage: its own SHGetKnownFolderPath
 
 Purpose: Windows 8.1's explorer.exe hung, a whole CPU core busy, in a
 thread of Windows 8.1's shell32 calling SHGetKnownFolderPath.
-Windows behavior: as for SHCreateDirectoryExW (patch 0400) and
-SHGetSpecialFolderPathW (0404), Windows 8.1's shell32.dll imports
+Windows behavior: as for SHCreateDirectoryExW (patch 0436) and
+SHGetSpecialFolderPathW (0440), Windows 8.1's shell32.dll imports
 SHGetKnownFolderPath from api-ms-win-shell-shellfolders-l1-1-0 (its
 import table), which Wine's apiset schema sends to windows.storage.dll.
 Wine before: windows.storage imported it from shell32, here Windows
@@ -24,7 +24,7 @@ table and returns the path in CoTaskMemAlloc memory; KF_FLAG_CREATE and
 KF_FLAG_DONT_VERIFY are honored, KF_FLAG_DEFAULT_PATH and other users'
 tokens are not. SHGetSpecialFolderPathW uses the same table, which
 corrects CSIDL_COMMON_OEM_LINKS (a ProgramData folder in shell32,
-"no path" in 0404).
+"no path" in 0440).
 Evidence: Windows 8.1's explorer.exe gets the Recent folder
 ({ae50c081-ebd2-438a-8655-8a092e34987a}, flags 0x5000), no longer hangs,
 and stops later on shcore's IsAppCompatModeEnabled, a stub.

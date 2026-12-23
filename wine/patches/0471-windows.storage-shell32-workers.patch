@@ -15,7 +15,7 @@ functions (its import table).
 Wine before: Wine's apiset schema sends that api set to
 windows.storage.dll, which exports 10 of the 14 as imports of shell32.
 With Windows 8.1's shell32 that goes shell32 -> windows.storage ->
-shell32 -> ... forever. Patches 0400, 0404 and 0405 gave windows.storage
+shell32 -> ... forever. Patches 0436, 0440 and 0441 gave windows.storage
 its own SHCreateDirectoryExW, SHGetSpecialFolderPathW and
 SHGetKnownFolderPath for the same reason.
 Change: windows.storage implements the other 10 (SHGetFolderLocation,

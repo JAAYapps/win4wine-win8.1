@@ -3,7 +3,7 @@ Subject: [PATCH] windows.storage: its own SHGetSpecialFolderPathW
 
 Purpose: Windows 8.1's explorer.exe hung at start, a whole CPU core
 busy, in SHGetSpecialFolderPathW.
-Windows behavior: as for SHCreateDirectoryExW (patch 0400), Windows
+Windows behavior: as for SHCreateDirectoryExW (patch 0436), Windows
 8.1's shell32.dll imports SHGetSpecialFolderPathW from
 api-ms-win-shell-shellfolders-l1-1-0 (its import table), which Wine's
 apiset schema sends to windows.storage.dll.

@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] uxtheme: GetImmersiveUserColorSetPreference returns 100 (ordinal 98)
 
 Purpose: Windows 8.1's explorer.exe calls uxtheme ordinal 98 on its main
-thread (twice at start); patch 0402 left it a stub.
+thread (twice at start); patch 0438 left it a stub.
 What the caller passes (logging stub in Wine's uxtheme): two small
 values in the low bytes of the first two argument registers, (0, 1) and
 (1, 1).
