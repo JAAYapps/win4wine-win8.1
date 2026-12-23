@@ -95,8 +95,8 @@ index 50bc685..4898168 100644
      struct get_shared_icon_reply get_shared_icon_reply;
  };
  
--#define SERVER_PROTOCOL_VERSION 933
-+#define SERVER_PROTOCOL_VERSION 934
+-#define SERVER_PROTOCOL_VERSION 938
++#define SERVER_PROTOCOL_VERSION 939
  
  #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
 diff --git a/server/protocol.def b/server/protocol.def
