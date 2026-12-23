@@ -103,14 +103,14 @@ var files = concat(
 	// keyboard layouts (`w4w extras`).
 	fromKeys(keys("intl.cpl", "input.dll", "syssetup.dll", "sfcfiles.dll", "intl.inf", "hivesys.inf"), "intl"),
 	// XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-	// Wine's mpr.dll asks mprui.dll for (patch 0259), and what mprui loads that
+	// Wine's mpr.dll asks mprui.dll for (patch 0266), and what mprui loads that
 	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
-	// Linux system through Wine patch 0285 and session/settings.c (`w4w extras`).
+	// Linux system through Wine patch 0292 and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-	// whose devices Wine patch 0359 matches against msmouse.inf and
+	// whose devices Wine patch 0366 matches against msmouse.inf and
 	// keyboard.inf, under input.inf's USB input device; their class icons are
 	// XP's setupapi.dll's, which the prefix keeps apart from Wine's);
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
@@ -175,6 +175,20 @@ var files = concat(
 	fromKeys(accessories(), "accessories"),
 	// XP's General MIDI sound set (Roland GS), for MIDI and DirectMusic.
 	group("midi", "gm.dls"),
+	// XP's Search Companion (srchasst.inf), Microsoft Agent, which shows its
+	// characters, the XML parser that reads its pages, and the filters that read
+	// the files searched for a word (`w4w extras`).
+	fromKeys(keys("srchasst.inf", "srchui.dll", "srchctls.dll", "msgr3en.dll", "nls302en.lex",
+		"rover.acs", "courtney.acs", "earl.acs", "merlin.acs", "balloon.xsl", "bar.xsl",
+		"charchsr.xml", "charctxt.xml", "error.xml", "finish.xml", "indxsvc.xml", "inetfind.xml",
+		"inetopts.xml", "inetpref.xml", "inetsrch.xml", "intents.xml", "intro.xml", "lcladv.xml",
+		"lcladvd.xml", "lcladvdf.xml", "lcladvmm.xml", "lclcomp.xml", "lcldate.xml", "lcldocs.xml",
+		"lclkwrds.xml", "lcllook.xml", "lclmm.xml", "lclmode.xml", "lclother.xml", "lclprog.xml",
+		"lclrfine.xml", "lclsize.xml", "lclsrch.xml", "lcltechy.xml",
+		"agentanm.dll", "agentctl.dll", "agentdp2.dll", "agentdpv.dll", "agentmpx.dll",
+		"agentpsh.dll", "agentsr.dll", "agentsvr.exe", "agtintl.dll", "mslwvtts.dll",
+		"agt0407.dll", "agt0409.dll", "agt0411.dll", "msxml3.dll", "msxml3r.dll",
+		"query.dll", "nlhtml.dll", "offfilt.dll", "mimefilt.dll"), "search"),
 	group("themes/Luna/Shell/NormalColor", "blue_ss.dll"),
 	group("themes/Luna/Shell/Homestead", "home_ss.dll"),
 	group("themes/Luna/Shell/Metallic", "metal_ss.dll"),
@@ -223,7 +237,7 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi"}
+	"midi", "search"}
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
@@ -329,8 +343,8 @@ func missingGroups(output string) []string {
 		"fonts":       fonts,
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
-			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe"},
-		"midi": {"midi/gm.dls"},
+			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
+		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
 	}
 	var out []string
 	for _, g := range AddedGroups {

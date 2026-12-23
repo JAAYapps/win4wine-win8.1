@@ -21,7 +21,7 @@ SHA-256 を確かめて、ISO から次のものだけを `.local/assets-reactos
 | `explorer.exe` | `C:\ros\ros-explorer.exe` として置くシェル |
 | `shell32`、`browseui`、`shdocvw`、`shlwapi`、`comctl32`（5 と 6）、`zipfldr` | ros-explorer.exe だけが使う DLL |
 | `msgina` | 「シャットダウン」と「ログオフ」のダイアログ |
-| `tahoma`、`tahomabd`、`Marlett`、`DroidSansFallback` | ReactOS の自由なフォント（日本語の字は DroidSansFallback） |
+| `tahoma`、`tahomabd`、`Marlett`、`DroidSansFallback` | ReactOS の自由なフォント（日本語の字は DroidSansFallback。.NET の WPF はこのフォントを探さないので、WPF のプログラムの日本語は□になる） |
 | `user32.dll` | カーソルだけを読み、X のカーソルテーマ `win4wine-reactos` を作ります |
 | `Nebula.bmp` | ReactOS の既定の壁紙 |
 | `lautus`、`lunar`、`mizu` の `.msstyles` | 任意のテーマ（既定はクラシック） |
@@ -56,11 +56,18 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 - 見た目（作るときだけ）: テーマを切り（クラシック）、ReactOS の既定の配色（`win32ss/gdi/ntgdi/stockobj.c`）と寸法と
   フォント（`boot/bootdata/hivedef.inf`）、壁紙 Nebula（塗りつぶし）、スタートメニューの「ログオフ」。
   Wine の名前空間の「Internet」と「/」はデスクトップに出しません。「ヘルプとサポート」は出しません（Wine にヘルプが無いため）。
+- 「ファイル名を指定して実行」とアドレス欄の入力候補（`CLSID_ACListISF`、browseui）は、自前の `C:\ros\roscomplete.dll`
+  （`xp-explorer/helpers/roscomplete.c`）を通します。ReactOS 0.4.16 は、候補を読むスレッドの途中で一覧を作り直すので、入力中に
+  シェルが落ちることがありました。この DLL は browseui のオブジェクトへの呼び出しを 1 つずつ通します。
 - ReactOS 0.4.16 の shell32.dll の 1 バイトを直します（`w4w reactos` の `fixes`。リリースのファイルと SHA-256 が
   一致するときだけ）。`CChangeNotifyServer::ShouldNotify` は「ドライブが増えた」（`SHCNE_DRIVEADD`）を全部の窓に送り、
   `CDefView::OnChangeNotify` はそれを自分の項目として足すため、ドライブが増えると開いているフォルダの窓に「E:\」の項目が
   出ていました。マスク `SHCNE_GLOBALEVENTS` からこのビットを外し、マイ コンピュータの窓とフォルダのツリーにだけ届けます。
   取り出したファイル（`w4w extract-reactos`）はそのままで、prefix の `C:\ros\native` の写しを直します。
+- ファイルの種類: `.txt`、`.bat`、`.reg`、`.bmp`、`.png`、`.dll` など、Wine が登録しない拡張子を、ReactOS の `registry.inf` から
+  登録します（prefix にある拡張子は変えません）。画像はペイントで開きます（ReactOS の画像ビューア shimgvw.dll は取り出しません）。
+  フォルダの「開く」は ReactOS と同じくコマンドだけにし、Wine の `wine.inf` の `ddeexec` は消します（「Run」に入れた
+  フォルダが開きませんでした）。
 - `w4w reactos stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
 
 ## セッション
@@ -106,7 +113,7 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
 - コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
-  無いので、Wine の 0354 が `C:\ros\ros-rundll32.exe`（`w4w reactos stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  無いので、Wine の 0361 が `C:\ros\ros-rundll32.exe`（`w4w reactos stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
   shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。「表示」タブの「詳細設定」の一覧は、ReactOS の
   セットアップが書く項目（ISO の `registry.inf`）を `w4w reactos stage` が prefix に入れます。
 - XP と Windows 7 の部品のうち、Microsoft のメディアから取るもの（Jet 4.0 と DAO、MIDI の音色 `gm.dls`、Internet Explorer 6 の
@@ -116,6 +123,8 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
   今後の候補です。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。
 - Linux のアプリは、`.desktop` に作業ディレクトリ（`Path`）が無いと prefix の `C:\windows` から始まります（XP のシェルと同じ）。
+- モニターが 2 台以上あると、デスクトップは主モニターだけを覆い、ほかのモニターは黒いままです。ReactOS の explorer が
+  複数モニターに対応していないためです（`CDesktopBrowser.cpp` の `MULTIMONITOR_SUPPORT` が無効）。
 - Wayland のセッション（`--wayland`、「ReactOS Shell (Wine, Wayland)」）は XP のシェルの Wayland のセッションと同じ labwc で動きます。
   XP のシェルと同じく、X11 のセッションより実験的です（[wayland.md](wayland.md)）。
 

@@ -38,6 +38,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 
 #ifndef PR_SET_THP_DISABLE
@@ -84,9 +85,10 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *pinned, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
+    bool tear_free;
     GArray *wm_starts;
     char **shutdown_command, **reboot_command;
     Screen *guard;
@@ -99,6 +101,10 @@ static struct {
     double readiness_timeout;
     int failures;
     xcb_connection_t *x;
+    uint8_t randr_event;      /* RandR's first event; 0: monitors are not watched */
+    GHashTable *monitors;     /* the outputs that are connected (their ids) */
+    GPtrArray *plugged;       /* the names of those connected since hotplug() last ran */
+    double hotplug_at;        /* when it runs; 0: not now */
     xcb_window_t root_window;
     int screen_number;
     xcb_atom_t class_atom;
@@ -909,23 +915,6 @@ static Proc *keyboard(void)
     return p;
 }
 
-/* Pin the most used programs in the Start menu's left column.
- *
- * XP's own list of them stays empty under Wine; XP Explorer's startmenu.exe
- * (w4w extras) counts them from XP's usage data. It runs in the
- * shell's Wine, a while after the shell is up: before the shell it had to
- * start Wine and stop it again, which took 10 s of each login on an Atom N550. */
-static void pin_recent(void)
-{
-    char *helper = path(S.prefix, "drive_c/xp/bin/startmenu.exe", NULL);
-    if (!S.pinned && S.xp && is_file(helper)) {
-        char **command = strv_new(S.wine, "C:\\xp\\bin\\startmenu.exe", "recent", NULL);
-        S.pinned = spawn(command, "startmenu");
-        g_strfreev(command);
-    }
-    g_free(helper);
-}
-
 /* Welcome screen -------------------------------------------------------------- */
 
 static void hide_welcome(void)
@@ -1019,6 +1008,74 @@ static void start_wm(void)
     S.wm = spawn(command, "wm");
     g_strfreev(command);
     g_free(wm);
+}
+
+/* Whether a graphics card draws the screen, not a virtual machine's card or a
+ * plain framebuffer: one with a render node and none of these drivers. */
+static bool real_gpu(void)
+{
+    static const char *const virtual[] = { "virtio_gpu", "virtio-pci", "vmwgfx", "vboxvideo", "qxl", "bochs-drm", "cirrus",
+                                           "cirrus-qemu", "hyperv_drm", "simple-framebuffer", "vkms", "vgem", NULL };
+    bool found = false;
+    glob_t g;
+    if (glob("/sys/class/drm/renderD*/device/driver", 0, NULL, &g) != 0)
+        return false;
+    for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+        char *driver = realpath(g.gl_pathv[i], NULL);
+        if (driver) {
+            char *name = g_path_get_basename(driver);
+            found = !g_strv_contains(virtual, name);
+            g_free(name);
+        }
+        free(driver);
+    }
+    globfree(&g);
+    return found;
+}
+
+/* session.json "tear_free": by default where a graphics card does the work. */
+static bool tear_free(Json *config)
+{
+    Json *value = json_get(config, "tear_free");
+    return value && value->type != J_NULL ? json_truthy(config, "tear_free", false) : real_gpu();
+}
+
+/* X draws straight into the picture that the monitor is showing, so a moving
+ * window's edges are out of line between two parts of the screen (tearing).
+ * bridge-wm/frames.c shows whole pictures in step with the monitor. */
+static Proc *start_frames(void)
+{
+    if (!S.tear_free || S.compositor)
+        return NULL;
+    char *program = bridge("frames");
+    Proc *p = NULL;
+    if (is_executable(program)) {
+        char **command = strv_new(program, NULL);
+        p = spawn(command, "frames");
+        g_strfreev(command);
+    } else
+        say("No %s: run bridge-wm/build.sh (scripts/setup.sh does)", program);
+    g_free(program);
+    return p;
+}
+
+/* Again when it ended, at most three times in two minutes; X then draws by
+ * itself. Not when it cannot work here (3), as with a compositing manager. */
+static Proc *restart_frames(Proc *ended, GArray *restarts)
+{
+    if (ended->status == 3) {
+        say("whole pictures are not available here; see frames.log");
+        return NULL;
+    }
+    double now = monotonic();
+    g_array_append_val(restarts, now);
+    while (restarts->len && now - g_array_index(restarts, double, 0) > 120)
+        g_array_remove_index(restarts, 0);
+    if (restarts->len > 3) {
+        say("frames keeps exiting; see frames.log");
+        return NULL;
+    }
+    return start_frames();
 }
 
 /* Wait until the WM manages the screen (_NET_SUPPORTING_WM_CHECK), or has
@@ -1234,6 +1291,83 @@ static bool tray(void)
     return false;
 }
 
+/* Monitors plugged in or out on X (session/settings.c, "display-hotplug"). */
+
+/* Note whether OUTPUT is connected; its name when it just was, for the caller to free. */
+static char *note_monitor(xcb_randr_output_t output, bool *changed)
+{
+    char *name = NULL;
+    xcb_randr_get_output_info_reply_t *info = xcb_randr_get_output_info_reply(
+        S.x, xcb_randr_get_output_info(S.x, output, XCB_CURRENT_TIME), NULL);
+    if (!info)
+        return NULL;
+    bool known = g_hash_table_contains(S.monitors, GUINT_TO_POINTER(output));
+    bool connected = info->connection == XCB_RANDR_CONNECTION_CONNECTED;
+    if (connected && !known) {
+        g_hash_table_add(S.monitors, GUINT_TO_POINTER(output));
+        name = g_strndup((const char *)xcb_randr_get_output_info_name(info),
+                         xcb_randr_get_output_info_name_length(info));
+    } else if (!connected && known) {
+        g_hash_table_remove(S.monitors, GUINT_TO_POINTER(output));
+    }
+    *changed = connected != known;
+    free(info);
+    return name;
+}
+
+/* After the recorded modes are set: those outputs are there from the start. */
+static void watch_monitors(void)
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(S.x, &xcb_randr_id);
+    if (!randr || !randr->present)
+        return;
+    /* (RandR's requests need the client's version first.) */
+    free(xcb_randr_query_version_reply(S.x, xcb_randr_query_version(S.x, 1, 3), NULL));
+    S.monitors = g_hash_table_new(NULL, NULL);
+    S.plugged = g_ptr_array_new_with_free_func(g_free);
+    xcb_randr_select_input(S.x, S.root_window, XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE);
+    xcb_randr_get_screen_resources_current_reply_t *r = xcb_randr_get_screen_resources_current_reply(
+        S.x, xcb_randr_get_screen_resources_current(S.x, S.root_window), NULL);
+    if (!r)
+        return;
+    xcb_randr_output_t *outputs = xcb_randr_get_screen_resources_current_outputs(r);
+    bool changed;
+    for (int i = 0; i < xcb_randr_get_screen_resources_current_outputs_length(r); i++)
+        g_free(note_monitor(outputs[i], &changed));
+    free(r);
+    S.randr_event = randr->first_event;
+}
+
+/* An event of the X connection: a monitor's waits for the others of a docking
+ * station, and for a program of the user's that sets the outputs itself. */
+static void monitor_event(const xcb_generic_event_t *e)
+{
+    const xcb_randr_notify_event_t *notify = (const void *)e;
+    if (!S.randr_event || (e->response_type & 0x7f) != S.randr_event + XCB_RANDR_NOTIFY ||
+        notify->subCode != XCB_RANDR_NOTIFY_OUTPUT_CHANGE)
+        return;
+    bool changed = false;
+    char *name = note_monitor(notify->u.oc.output, &changed);
+    if (name)
+        g_ptr_array_add(S.plugged, name);
+    if (changed)
+        S.hotplug_at = monotonic() + 1;
+}
+
+static void hotplug(void)
+{
+    S.hotplug_at = 0;
+    char *helper = bridge("settings"), *layout = path(S.ipc, "displays-before.json", NULL);
+    char **command = strv_new(helper, "display-hotplug", layout, NULL);
+    for (guint i = 0; i < S.plugged->len; i++)
+        strv_append(&command, S.plugged->pdata[i]);
+    g_ptr_array_set_size(S.plugged, 0);
+    spawn(command, "settings");
+    g_strfreev(command);
+    g_free(layout);
+    g_free(helper);
+}
+
 static void check_x(void)
 {
     if (xcb_connection_has_error(S.x)) {
@@ -1281,7 +1415,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         if (!queued && !S.stopping) {
             for (guint i = 0; i < fds->len; i++)
                 pfds[i].revents = 0;
-            int r = poll(pfds, fds->len, timeout < 0 ? -1 : (int)ceil(timeout * 1000));
+            double sleep = timeout;
+            if (S.hotplug_at) {
+                double left = fmax(0, S.hotplug_at - monotonic());
+                sleep = timeout < 0 ? left : fmin(timeout, left);
+            }
+            int r = poll(pfds, fds->len, sleep < 0 ? -1 : (int)ceil(sleep * 1000));
             if (r > 0)
                 for (guint i = 1; i < fds->len; i++)
                     other = other || pfds[i].revents;
@@ -1292,9 +1431,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         bool moves = true;
         for (xcb_generic_event_t *e = queued ? queued : xcb_poll_for_event(S.x); e; e = xcb_poll_for_event(S.x)) {
             moves = (e->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && moves;
+            monitor_event(e);
             free(e);
         }
         check_x();
+        if (S.hotplug_at && monotonic() >= S.hotplug_at && !S.stopping)
+            hotplug();
         /* Without a timeout the taskbar is up: windows that only move or
          * change size (each step of a drag) need no check. */
         if (timeout >= 0 || !moves || S.stopping || other) {
@@ -1376,8 +1518,9 @@ static void configure_outputs(void)
         strv_append(&command, "--output");
         strv_append(&command, name);
         const char *options[][2] = { { "mode", "--mode" }, { "custom_mode", "--custom-mode" },
-                                     { "position", "--pos" }, { "scale", "--scale" } };
-        for (int k = 0; k < 4; k++) {
+                                     { "position", "--pos" }, { "scale", "--scale" },
+                                     { "transform", "--transform" } };
+        for (int k = 0; k < 5; k++) {
             Json *v = json_get(settings, options[k][0]);
             if (!v)
                 continue;
@@ -1452,6 +1595,14 @@ static bool end_requested(Proc *shell)
     status_write("ending", extra);
     g_free(extra);
     tell_welcome("saving");
+    if (!S.compositor) {
+        /* A rotation made from Linux, for the next logon (session/settings.c). */
+        char *helper = bridge("settings");
+        char **record = strv_new(helper, "display-logoff", NULL);
+        run_command(record, S.env, NULL, false, 10);
+        g_strfreev(record);
+        g_free(helper);
+    }
     S.stopping = true;
     char **command = !strcmp(request, "shutdown") ? S.shutdown_command
                    : !strcmp(request, "reboot")   ? S.reboot_command : NULL;
@@ -1515,13 +1666,16 @@ static void run(void)
             say("display-restore did not finish");
         g_strfreev(command);
         g_free(helper);
+        watch_monitors();
     }
+    Proc *frames = start_frames();
     show_welcome("logon");
     if (!S.compositor) {
         start_wm();
         wait_wm(3);
         check_wm("at its start");
     }
+    GArray *frames_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     if (S.cursor_theme && !S.compositor) {
         char *xsetroot = which("xsetroot");
         if (xsetroot) {
@@ -1600,6 +1754,8 @@ static void run(void)
             check_wm("during the session");
             if (im && proc_poll(im))
                 im = restart_input_method(im_restarts);
+            if (frames && proc_poll(frames))
+                frames = restart_frames(frames, frames_restarts);
             bool has_tray = tray();
             if (has_tray && !ready) {
                 ready = true;
@@ -1614,7 +1770,7 @@ static void run(void)
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
+                                { 12, start_shares }, { 15, start_network_places } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
             if (ready && has_tray)
@@ -1632,8 +1788,8 @@ static void run(void)
             /* While the shell starts, its taskbar may get its class or size
              * without an event this client sees; check every second. */
             double next_due = run_due();
-            Proc *procs[] = { S.wm, im, proxy, shell };
-            wait_for(procs, 4, ready && missing < 0 ? next_due : 1);
+            Proc *procs[] = { S.wm, im, frames, proxy, shell };
+            wait_for(procs, 5, ready && missing < 0 ? next_due : 1);
         }
         if (S.stopping)
             break;
@@ -1659,6 +1815,7 @@ static void run(void)
     }
     g_array_free(crashes, TRUE);
     g_array_free(im_restarts, TRUE);
+    g_array_free(frames_restarts, TRUE);
 }
 
 static void close_session(void)
@@ -1809,6 +1966,7 @@ static void setup(const char *config_path)
      * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
     if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
+    S.tear_free = tear_free(S.config);
     Json *im = json_get(S.config, "input_method");
     if (im && im->type != J_NULL && !(im->type == J_STRING && !strcmp(im->string, "fcitx5")))
         fatal("Unsupported input_method");
@@ -1958,9 +2116,10 @@ static void setup(const char *config_path)
     if (S.linux_font) {
         char *fonts = font_config();
         S.env = env_set(S.env, "FONTCONFIG_FILE", fonts);
-        S.wine_envs->pdata[0] = S.env;
         g_free(fonts);
     }
+    S.env = session_variables(S.env);
+    S.wine_envs->pdata[0] = S.env;
     status("starting");
 }
 

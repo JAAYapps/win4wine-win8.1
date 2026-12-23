@@ -48,6 +48,15 @@ compile "$out/title-bar-info-test.exe" "$root/tests/title-bar-info.c" -luxtheme 
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/part-shrink-test.exe" "$root/tests/part-shrink.c" -luxtheme -lgdi32 -luser32
+compile "$out/theme-part-clip-test.exe" "$root/tests/theme-part-clip.c" -luxtheme -lgdi32 -luser32
+compile "$out/cached-queries-test.exe" "$root/tests/cached-queries.c" -luser32 -lgdi32
+compile "$out/remembered-answers-test.exe" "$root/tests/remembered-answers.c" -luser32 -ladvapi32
+compile "$out/many-apartments-test.exe" "$root/tests/many-apartments.c" -lole32 -luuid
+compile "$out/hkcu-software-test.exe" "$root/tests/hkcu-software.c" -ladvapi32
+compile "$out/task-manager-test.exe" "$root/tests/task-manager.c" -luser32
+compile "$out/task-manager-windows-test.exe" "$root/tests/task-manager-windows.c" -luser32
+compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -luser32
+compile "$out/console-link-test.exe" "$root/tests/console-link.c" -lole32 -luuid -lshell32 -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32
@@ -138,6 +147,8 @@ compile "$out/string-id-test.exe" -municode "$root/tests/string-id.c"
 compile "$out/ole-clipboard-thread-test.exe" "$root/tests/ole-clipboard-thread.c" -lole32
 compile "$out/uniscribe-thread-test.exe" "$root/tests/uniscribe-thread.c" -lusp10 -lgdi32
 compile "$out/transparent-shrink-test.exe" -municode "$root/tests/transparent-shrink.c" -lmsimg32 -lgdi32
+compile "$out/transparent-blt-targets-test.exe" "$root/tests/transparent-blt-targets.c" -lgdi32 -luser32
+compile "$out/visible-region-changes-test.exe" "$root/tests/visible-region-changes.c" -lgdi32 -luser32
 
 compile "$out/nonclient-theme-test.exe" -municode "$root/tests/nonclient-theme.c" -luxtheme -lgdi32
 

@@ -67,6 +67,8 @@ helper() {
         exit 1
     fi
 }
+# Whole pictures on the monitor, no tearing (the supervisor runs it where a graphics card draws).
+helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes"
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch session/logind-watch.c gio-unix-2.0
 # XP's network drives taken off line while their server is away.
@@ -200,7 +202,7 @@ helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter"
 # prompt (session/screen.c), the shell's DPI for Linux applications
 # (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
 # (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
-helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/session/screen.c" \
+helper supervisor session/supervisor.c "xcb xcb-randr glib-2.0" -I"$root/session" "$root/session/screen.c" \
     "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/shells.c" \
     "$root/session/w4w.c" -lm
 # The keyboard layout of XP's input languages (session/keyboard.c), for the
@@ -272,16 +274,19 @@ compile "$root/.local/bridge/iexplore.exe" -std=gnu11 "$helpers/iexplore.c" -mwi
 # XP Explorer's Linux columns and "Open in Linux Terminal", in-process shell extensions.
 compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
+# ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
+compile "$root/.local/bridge/roscomplete.dll" -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
+    -Wl,--kill-at -static-libgcc -lole32 -luuid
 # XP's network drives: a network provider that mounts SMB shares with gvfs, and
 # its helper beside it (smb-connect, below).
 compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
-# 0262), and its helper beside it (smb-share, below).
+# 0269), and its helper beside it (smb-share, below).
 compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
-# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0265), and
+# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0272), and
 # its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
@@ -293,7 +298,7 @@ MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll
     "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
 rm -f -- "$def64"
 # A MIDI output device on DirectMusic's synth with XP's gm.dls, which winmm
-# loads from Drivers32 (Wine patch 0302).
+# loads from Drivers32 (Wine patch 0309).
 compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
     "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
 # The same for Windows 7's 64-bit programs (w4w win7 puts it in C:\w7\bin

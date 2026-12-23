@@ -17,9 +17,11 @@
 #include "hung.h"
 
 #define MAX_CLIENTS 2048
-struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+    BOOL activated_iconic; /* Win32 activated the frame while it was minimized */
+    DWORD asked_iconic; /* GetTickCount when snapshot() last sent "minimize" or "show" for it (0: answered) */
     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
@@ -87,6 +89,21 @@ void command(const char *op, unsigned long xid)
             if (clients[i].xid == xid) clients[i].asked_activate = GetTickCount() | 1;
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
     write_command(data);
+}
+
+/* Whether Wine is taking a message from the queue. Its X11 driver then turns
+ * a WM_STATE that the WM gave a frame into SC_MINIMIZE or SC_RESTORE for it:
+ * the WM's own doing, not a request to it. Sent back as one, a late report
+ * undid what the user had done since, and the two could go on for ever. */
+static BOOL taking_message;
+
+static BOOL next_message(MSG *msg)
+{
+    BOOL ret;
+    taking_message = TRUE;
+    ret = PeekMessageW(msg, NULL, 0, 0, PM_REMOVE);
+    taking_message = FALSE;
+    return ret;
 }
 
 /* The X11 WM moves a native client with its frame itself (wm.c's
@@ -199,6 +216,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
     }
+    if (msg == WM_NCCALCSIZE && xid)
+    {
+        struct client *c = find_client(xid);
+        if (c && !c->decorated) return 0; /* the client area is the whole frame */
+    }
     if (msg == WM_GETMINMAXINFO && xid)
     {
         unsigned i;
@@ -212,9 +234,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* The borders come from the style, not GetWindowInfo: a
                  * minimized frame restored to maximized asks while it still
                  * has its minimized rectangles, whose empty client area gave
-                 * borders of 0 and 31 (the caption ended up off screen). */
-                if (!AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
-                                        FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE)) ||
+                 * borders of 0 and 31 (the caption ended up off screen). A
+                 * frame without decorations has none. */
+                if ((clients[i].decorated &&
+                     !AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
+                                         FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE))) ||
                     !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor)) return result;
                 limits->ptMaxPosition.x = area.left - monitor.rcMonitor.left + borders.left;
                 limits->ptMaxPosition.y = area.top - monitor.rcMonitor.top - borders.bottom;
@@ -248,6 +272,10 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_CLOSE) { command("close", xid); return 0; }
         if (msg == WM_SYSCOMMAND)
         {
+            /* From the driver (taking_message): snapshot() follows the client instead */
+            if (taking_message && InSendMessageEx(NULL) == ISMEX_NOSEND &&
+                ((wp & 0xfff0) == SC_MINIMIZE || ((wp & 0xfff0) == SC_RESTORE && IsIconic(hwnd))))
+            { dirty = TRUE; return 0; }
             if ((wp & 0xfff0) == SC_MINIMIZE) { command("minimize", xid); return 0; }
             if ((wp & 0xfff0) == SC_MAXIMIZE)
             { command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid); return 0; }
@@ -274,6 +302,8 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         /* Not for the rectangle the WM last reported: the WM moved the frame
          * with its client (follow_native), and already has it. */
+        /* Minimized or restored by a program: snapshot() compares it with the WM */
+        if (msg == WM_SIZE) dirty = TRUE;
         if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving) && !frame_at_client(c))
             geometry_command(hwnd, xid);
         /* Reported a moment later, if the frame is still the foreground
@@ -281,7 +311,17 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * restores, from the bottom up, and only the last one, active again,
          * is to be raised; reported at once, every client it restored was
          * raised in turn over the Wine windows above it. */
-        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+        BOOL activated = msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE;
+        if (msg == WM_ACTIVATE && c) c->activated_iconic = activated && IsIconic(hwnd);
+        /* Activated while minimized and only then restored: the same, once it
+         * shows. Unreported, the desktop kept the focus after Show Desktop's
+         * second press, and the next Win+D did nothing. */
+        if (msg == WM_SIZE && wp != SIZE_MINIMIZED && c && c->activated_iconic)
+        {
+            c->activated_iconic = FALSE;
+            activated = TRUE;
+        }
+        if (activated && !IsIconic(hwnd))
         {
             /* Wine asks the WM to activate the frame too (_NET_ACTIVE_WINDOW
              * on it): the WM's answer for it is not the user's choice either.
@@ -403,9 +443,11 @@ static BOOL CALLBACK find_task_manager(HWND window, LPARAM found)
     return !ours;
 }
 
+static BOOL windows7_shell(void);
+
 /* Ctrl+Alt+Del (as XP with the classic logon) and Ctrl+Shift+Esc: Task
  * Manager, the running one brought forward if there is one (Wine's does not
- * keep to one instance). */
+ * keep to one instance). Windows 7's is the 64-bit one. */
 static void task_manager(void)
 {
     WCHAR path[MAX_PATH + 16];
@@ -421,8 +463,13 @@ static void task_manager(void)
         SwitchToThisWindow(window, TRUE);
         return;
     }
-    length = GetSystemDirectoryW(path, MAX_PATH);
-    if (!length || length >= MAX_PATH) return;
+    if (windows7_shell() && (length = GetWindowsDirectoryW(path, MAX_PATH)) && length < MAX_PATH - 10)
+        wcscat(path, L"\\sysnative");
+    if (!windows7_shell() || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+    {
+        length = GetSystemDirectoryW(path, MAX_PATH);
+        if (!length || length >= MAX_PATH) return;
+    }
     wcscat(path, L"\\taskmgr.exe");
     memset(&startup, 0, sizeof(startup));
     startup.cb = sizeof(startup);
@@ -450,7 +497,7 @@ static void shell_key_events(BOOL start)
     WCHAR path[MAX_PATH + 32];
     char kind[16] = "";
     unsigned number = 0, vk, count = 0;
-    INPUT inputs[KEYS + 2 + 2 * 16 + 2];
+    INPUT inputs[KEYS + 2 + 4 * 16 + 2];
     FILE *file;
     swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
     if (!(file = _wfopen(path, L"rb"))) return;
@@ -494,12 +541,15 @@ static void shell_key_events(BOOL start)
     }
     else if (!strcmp(kind, "windows"))
     {
-        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 2 * 16);
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 4 * 16);
         key_input(&inputs[count++], VK_LWIN, FALSE);
-        while (count < ARRAYSIZE(inputs) - 3 && fscanf(file, "%x", &vk) == 1 && vk && vk < 0xff)
+        while (count < ARRAYSIZE(inputs) - 5 && fscanf(file, "%x", &vk) == 1 && (vk & 0xff) && (vk & 0xff) != 0xff && vk < 0x200)
         {
-            key_input(&inputs[count++], (WORD)vk, FALSE);
-            key_input(&inputs[count++], (WORD)vk, TRUE);
+            BOOL shift = !!(vk & 0x100); /* the WM's SHELL_KEY_SHIFT */
+            if (shift) key_input(&inputs[count++], VK_SHIFT, FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), TRUE);
+            if (shift) key_input(&inputs[count++], VK_SHIFT, TRUE);
         }
         key_input(&inputs[count++], VK_LWIN, TRUE);
     }
@@ -996,7 +1046,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0231). Never share the
+ * not refused and waits for no other thread (Wine 0237). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -1062,7 +1112,7 @@ static BOOL minimized_frame(HWND hwnd)
  *
  * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
  * taskbar button, which gave the taskbar the X focus, so the WM chose no
- * window): as on Windows, and as Wine 0243 does for Wine windows, the next
+ * window): as on Windows, and as Wine 0249 does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
  * already: the taskbar activates it first to restore it. On Wayland the
@@ -1082,6 +1132,20 @@ static void pass_foreground(HWND minimized_now)
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
     if (next.found && from_taskbar) make_foreground(next.found);
     else if (next.found) SetForegroundWindow(next.found);
+}
+
+/* A frame around a Linux window that asks for no decoration (such as GTK's
+ * header bar, which draws its own) keeps XP's frame style, but has no
+ * non-client area (WM_NCCALCSIZE): nothing of XP's title bar or borders
+ * shows, and it stays a task as before, which the taskbar can minimize and
+ * Win+D, window snapping and Alt+Tab treat as any other window. */
+static void set_frame_decorations(struct client *c, int decorated)
+{
+    if (c->decorated == decorated) return;
+    c->decorated = decorated;
+    SetWindowPos(c->hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
 }
 
 static void snapshot(void)
@@ -1107,10 +1171,19 @@ static void snapshot(void)
         while (fgets(line, sizeof(line), file))
         {
             unsigned long xid, owner;
-            int hidden, active, offset = 0;
+            int hidden, active, decorated = 1, offset = 0, tabs = 0;
             WCHAR title[1024];
             struct client *c = NULL, *owner_frame;
-            if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
+            /* windows.tsv has gained the decoration flag before the title;
+             * a compositor that predates it writes the old four fields. */
+            for (const char *p = line; *p && *p != '\r' && *p != '\n'; ++p) tabs += *p == '\t';
+            if (tabs >= 4)
+            {
+                if (sscanf(line, "%lx\t%d\t%d\t%d\t%n", &xid, &hidden, &active, &decorated, &offset) != 4 ||
+                    !offset) continue;
+                decorated = decorated != 0;
+            }
+            else if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
             owner = owner_of(xid);
             if (!pass != !owner) continue;
             owner_frame = owner ? find_client(owner) : NULL;
@@ -1127,7 +1200,10 @@ static void snapshot(void)
             {
                 c->xid = xid;
                 c->asked_activate = 0;
+                c->asked_iconic = 0;
+                c->activated_iconic = FALSE;
                 c->frame_activated = 0;
+                c->decorated = decorated;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
@@ -1144,6 +1220,7 @@ static void snapshot(void)
                 place_new_frame(c);
                 ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             }
+            else if (c->decorated != decorated) set_frame_decorations(c, decorated);
             c->seen = 1;
             client_icon(c);
             WCHAR old[1024];
@@ -1155,10 +1232,15 @@ static void snapshot(void)
                  * when Win32 activates the frame (WM_ACTIVATE). Show Desktop
                  * restores windows without activation; activated, each
                  * client it restored was raised over the others. */
-                command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                if (!c->asked_iconic || GetTickCount() - c->asked_iconic > 1000)
+                {
+                    command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                    c->asked_iconic = GetTickCount() | 1;
+                }
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
+            c->asked_iconic = 0;
             if (hidden && !IsIconic(c->hwnd))
             {
                 HWND foreground = GetForegroundWindow();
@@ -2338,19 +2420,16 @@ static void stretch_toggle(HWND hwnd, BOOL only_restore)
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
-/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
-static void move_to_monitor(HWND hwnd, int direction)
+/* A maximized native client on its way to another monitor: the WM restores
+ * it, its frame moves with it, and the WM maximizes it there. */
+static struct { HWND hwnd; HMONITOR from, to; BOOL moved; int tries; UINT_PTR timer; } monitor_move;
+
+static void place_on_monitor(HWND hwnd, HMONITOR monitor, HMONITOR next)
 {
     MONITORINFO from = {.cbSize = sizeof(from)}, to = {.cbSize = sizeof(to)};
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
-    BOOL zoomed = snap_zoomed(hwnd);
-    DWORD_PTR result;
     RECT rect;
-    if (!next) return;
     GetMonitorInfoW(monitor, &from);
     GetMonitorInfoW(next, &to);
-    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
-    snap_forget(hwnd);
     GetWindowRect(hwnd, &rect);
     OffsetRect(&rect, to.rcWork.left - from.rcWork.left, to.rcWork.top - from.rcWork.top);
     if (rect.right > to.rcWork.right) OffsetRect(&rect, to.rcWork.right - rect.right, 0);
@@ -2358,6 +2437,53 @@ static void move_to_monitor(HWND hwnd, int direction)
     if (rect.bottom > to.rcWork.bottom) OffsetRect(&rect, 0, to.rcWork.bottom - rect.bottom);
     if (rect.top < to.rcWork.top) OffsetRect(&rect, 0, to.rcWork.top - rect.top);
     SetWindowPos(hwnd, NULL, rect.left, rect.top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+static void CALLBACK monitor_move_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    const struct client *c = NULL;
+    BOOL wait;
+    unsigned i;
+    (void)hwnd; (void)msg; (void)time;
+    if (id != monitor_move.timer) return;
+    for (i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].xid && clients[i].hwnd == monitor_move.hwnd) c = &clients[i];
+    /* first until it is restored, then until its client has followed it */
+    wait = c && (snap_zoomed(c->hwnd) || !frame_at_client(c));
+    if (wait && ++monitor_move.tries < 40) return;
+    if (!wait && c && !monitor_move.moved)
+    {
+        place_on_monitor(c->hwnd, monitor_move.from, monitor_move.to);
+        monitor_move.moved = TRUE;
+        monitor_move.tries = 0;
+        return;
+    }
+    KillTimer(NULL, monitor_move.timer);
+    monitor_move.timer = 0;
+    if (c && monitor_move.moved) PostMessageW(c->hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+}
+
+/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
+static void move_to_monitor(HWND hwnd, int direction)
+{
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
+    BOOL zoomed = snap_zoomed(hwnd);
+    DWORD_PTR result;
+    if (!next || (monitor_move.timer && monitor_move.hwnd == hwnd)) return;
+    snap_forget(hwnd);
+    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
+    if (zoomed && snap_zoomed(hwnd))
+    {
+        if (monitor_move.timer) KillTimer(NULL, monitor_move.timer);
+        monitor_move.hwnd = hwnd;
+        monitor_move.from = monitor;
+        monitor_move.to = next;
+        monitor_move.moved = FALSE;
+        monitor_move.tries = 0;
+        monitor_move.timer = SetTimer(NULL, 0, 50, monitor_move_timer);
+        return;
+    }
+    place_on_monitor(hwnd, monitor, next);
     if (zoomed) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
 }
 
@@ -2842,6 +2968,10 @@ static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     write_command(data);
 }
 
+/* Our Wine's flag for SetWinEventHook (include/wine/shared_changes.h): nothing
+ * about child windows, which a new window has dozens of. Others ignore it. */
+#define TOPLEVEL_ONLY 0x1000
+
 /* Out-of-context WinEvents arrive as messages for this thread. Only top-level
  * windows can be tasks; a destroyed one is matched against the last list. */
 static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
@@ -3030,8 +3160,8 @@ int wmain(int argc, WCHAR **argv)
     }
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
-    SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
-    SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT | TOPLEVEL_ONLY);
+    SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT | TOPLEVEL_ONLY);
     snap_start();
     if (snap_enabled)
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -3077,7 +3207,7 @@ int wmain(int argc, WCHAR **argv)
         /* Paint and other messages wait for the frames to move: a native
          * client that moved first exposes part of its frame, and repainting
          * that first would hold back the move. */
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        while (next_message(&msg))
         {
             if (msg.message == WM_QUIT)
             {

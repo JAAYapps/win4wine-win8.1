@@ -32,6 +32,7 @@ func labelValue(labels *pyjson.Object, key string) (string, bool) {
 // currentValue is registrations()'s current_value: a REG_SZ value as
 // Wine's reg tool shows it, or ok false (None).
 func (p *prefix) currentValue(key, name string, view int) (string, bool) {
+	p.flush()
 	out, status, err := winerun.Output(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Stderr: winerun.Discard},
 		p.wine, "reg", "query", key, "/v", name, fmt.Sprintf("/reg:%d", view))
 	must(err)
@@ -191,6 +192,8 @@ func (p *prefix) registrations(assets string) {
 		p.regsvr(`C:\windows\system32\` + name)
 	}
 	p.consoleDocuments()
+	p.search(assets)
+	p.fileTypes(assets)
 	// Outlook Express's servers (OE_REGISTER).
 	for _, path := range oeRegister {
 		p.regsvr(path)
@@ -420,6 +423,13 @@ func (p *prefix) applicationRegistrations(assets string) {
 		key := `HKCR\CLSID\` + c[0] + `\InprocServer32`
 		p.sz32(key, ve, c[1])
 		p.sz32(key, "ThreadingModel", "Apartment")
+	}
+	// The handlers of shortcuts, as shell32 registers them (the XP prefix's in
+	// xpprefix.XPRegistrations, where XP's Start menu needs them). Windows
+	// 2000's fourth, its thumbnail extractor, is not registered here.
+	for _, iid := range []string{"{000214EE-0000-0000-C000-000000000046}", "{000214F9-0000-0000-C000-000000000046}",
+		"{00021500-0000-0000-C000-000000000046}"} {
+		p.sz32(`HKCR\.lnk\ShellEx\`+iid, ve, "{00021401-0000-0000-C000-000000000046}")
 	}
 	// Shell command files, as shell32 registers them (the XP prefix's entries
 	// in w4w/internal/registry): Quick Launch's Show Desktop. Its icon comes
@@ -735,7 +745,7 @@ func (p *prefix) panelRegistrations() {
 }
 
 // inputDevices is input_devices: the Hardware tab's mice and keyboards
-// (Wine 0359), as in XP.
+// (Wine 0366), as in XP.
 func (p *prefix) inputDevices(assets string) {
 	setup := pypath.Join(assets, "setup")
 	for _, name := range inputInfs {
