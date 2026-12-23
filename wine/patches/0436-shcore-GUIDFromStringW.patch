@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Implement ordinal 200 (GUIDFromStringW)
+
+Purpose: Windows 8.1's explorer.exe, on its desktop thread, stopped at
+"Unimplemented function shcore.dll.GUIDFromStringW" (run 47).
+Windows behavior: Windows 8.1's SHCore.dll exports ordinal 200 with no
+name (export table, winedump); its explorer.exe, shell32.dll and
+twinui.dll import it by number (import tables). probes/guidstr on a
+Windows 8.1 VM calls it the way MSDN documents GUIDFromString
+(BOOL GUIDFromString(LPCTSTR, LPGUID); shell32 ordinal 704 is the W
+form) next to shell32 ordinal 704: both give the same result, the same
+GUID bytes and leave the last error alone for all 9 string inputs
+(braces required, either case, text after the closing brace accepted,
+the GUID partly written on some failures); NULL crashes.
+Wine before: "200 stub -noname GUIDFromStringW" in shcore.spec; Wine's
+shell32 implements GUIDFromStringW (ordinal 704) with RtlGUIDFromString.
+Change: shcore ordinal 200 is GUIDFromStringW, implemented the same way
+as Wine's shell32 one. It does not call shell32, because Windows 8.1's
+shell32 imports it from shcore.
+Evidence: the same probe under Wine gives 29 of its 30 lines identical
+to Windows 8.1; the 30th is the NULL case, which crashes in both (Wine's
+crash handler keeps the process alive past the probe's 10-second wait).
+---
+ dlls/shcore/main.c      | 21 +++++++++++++++++++++
+ dlls/shcore/shcore.spec |  2 +-
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index 98bb885..4d7d8c0 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -25,6 +25,7 @@
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winuser.h"
++#include "winternl.h"
+ #include "initguid.h"
+ #include "ocidl.h"
+ #include "featurestagingapi.h"
+@@ -3448,3 +3449,23 @@ LSTATUS WINAPI SHRegGetValueFromHKCUHKLM(const WCHAR *key, const WCHAR *value, S
+     if (size) *size = size_in;
+     return RegGetValueW(HKEY_LOCAL_MACHINE, key, value, flags, type, data, size);
+ }
++
++/*************************************************************************
++ *      GUIDFromStringW        [SHCORE.200]
++ *
++ * Windows 8.1 exports this with no name; its explorer.exe, shell32.dll and
++ * twinui.dll import it by number. On Windows 8.1 it gives the same answers
++ * as shell32's GUIDFromStringW (ordinal 704, documented on MSDN as
++ * GUIDFromString) for every input tried (probes/guidstr), so it is
++ * implemented the same way as Wine's shell32 one. shell32 is not called:
++ * Windows 8.1's shell32 imports this function from here.
++ */
++BOOL WINAPI GUIDFromStringW(const WCHAR *str, GUID *guid)
++{
++    UNICODE_STRING guid_str;
++
++    TRACE("%s, %p\n", debugstr_w(str), guid);
++
++    RtlInitUnicodeString(&guid_str, str);
++    return !RtlGUIDFromString(&guid_str, guid);
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index 3f34987..f834e07 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -155,7 +155,7 @@
+ 191 stub -noname SHWindowsPolicyGetValue
+ 192 stdcall -noname IsAppCompatModeEnabled(long)
+ 193 stdcall -noname SHGetObjectCompatFlags(ptr ptr)
+-200 stub -noname GUIDFromStringW
++200 stdcall -noname GUIDFromStringW(wstr ptr)
+ 220 stub -noname GetPhysicalDpiForDevice
+ 222 stub -noname ScaleRelativePixelsForDevice
+ 223 stub -noname PhysicalRectFromScaledRect

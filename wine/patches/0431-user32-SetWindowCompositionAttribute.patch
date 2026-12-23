@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: SetWindowCompositionAttribute accepts attributes 15 and 16
+
+Purpose: inside the WM_CREATE of Windows 8.1's taskbar window
+(Shell_TrayWnd), explorer.exe calls SetWindowCompositionAttribute on the
+window right before it decides whether the window lives (relay log).
+What the caller passes (logged in Wine's SetWindowCompositionAttribute):
+a structure { attribute 15, pointer to a DWORD 1, size 4 }.
+Windows behavior (probe program on real Windows 8.1, build 9600, on its
+own popup window):
+  attribute 15 with value 1 or 0, size 4 or 8 -> TRUE, last error kept
+  attribute 15 with size 2                    -> FALSE, error 122
+  attribute 16, value 1, size 4               -> TRUE, last error kept
+  attributes 0, 14 and 999                    -> FALSE, error 87
+  NULL window, attribute 15                   -> FALSE, error 6
+Wine before: a stub that returns FALSE with ERROR_CALL_NOT_IMPLEMENTED.
+Change: attributes 15 and 16 are accepted and ignored (FALSE with
+ERROR_INSUFFICIENT_BUFFER below 4 bytes); 0, 14 and anything above 16
+give ERROR_INVALID_PARAMETER; a window that does not exist gives
+ERROR_INVALID_HANDLE; attributes 1 to 13 keep Wine's old answer.
+Not verified against Windows (chosen here): attributes 1 to 13 and 17
+to 998, the size check for attribute 16, the order of the checks, a NULL
+structure (ERROR_INVALID_PARAMETER here), and what the attributes do.
+---
+ dlls/user32/win.c | 51 ++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 48 insertions(+), 3 deletions(-)
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index c25c0dc..692237d 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1737,11 +1737,56 @@ BOOL WINAPI SetWindowDisplayAffinity(HWND hwnd, DWORD affinity)
+ /**********************************************************************
+  *              SetWindowCompositionAttribute (USER32.@)
+  */
++struct window_composition_data
++{
++    DWORD attrib;
++    void *data;
++    ULONG size;
++};
++
+ BOOL WINAPI SetWindowCompositionAttribute(HWND hwnd, void *data)
+ {
+-    FIXME("(%p, %p): stub\n", hwnd, data);
+-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+-    return FALSE;
++    struct window_composition_data *info = data;
++
++    TRACE("(%p, %p)\n", hwnd, data);
++
++    if (!IsWindow(hwnd))
++    {
++        SetLastError(ERROR_INVALID_HANDLE);
++        return FALSE;
++    }
++    if (!info)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++
++    switch (info->attrib)
++    {
++    case 15:
++    case 16:
++        /* Windows 8.1 accepts these; Wine has no compositor to pass them to. */
++        if (info->size < sizeof(DWORD))
++        {
++            SetLastError(ERROR_INSUFFICIENT_BUFFER);
++            return FALSE;
++        }
++        FIXME("attribute %lu ignored\n", info->attrib);
++        return TRUE;
++    case 0:
++    case 14:
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    default:
++        if (info->attrib > 16)
++        {
++            SetLastError(ERROR_INVALID_PARAMETER);
++            return FALSE;
++        }
++        FIXME("attribute %lu not supported\n", info->attrib);
++        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
++        return FALSE;
++    }
+ }
+ 
+ /**********************************************************************

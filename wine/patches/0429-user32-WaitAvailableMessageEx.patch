@@ -1,0 +1,99 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Add SetBrokeredForeground and WaitAvailableMessageEx (ordinals 2522, 2530)
+
+Purpose: Windows 8.1's explorer.exe stops on "Unimplemented function
+user32.dll.SetBrokeredForeground" (main thread, right after
+CreateWindowInBand) and "user32.dll.WaitAvailableMessageEx" (another
+thread) (Wine log). explorer.exe imports USER32 ordinal 2530 (import
+table, winedump); Windows 8.1's user32 exports neither by name. The
+names are Wine's user32.spec.
+What the caller passes (logging stubs in Wine's user32):
+SetBrokeredForeground(the band-14 window, 0, 0, 0) once;
+WaitAvailableMessageEx(0x3cff, 0, 1, 0) in a loop on one thread.
+Windows behavior (probe program on real Windows 8.1, build 9600, an
+ordinary program, calling the ordinals):
+  2522 with its own window or NULL: 0, last error 87.
+  2530(0x3cff, 0, 1, 0): blocks until a message arrives, then 1 (1516 ms
+  for a message posted after 1500 ms); 1 at once when a message is
+  already in the queue, also one that was already looked at; with 500
+  as the second value and no message: 0 after 515 ms, last error 1460
+  (ERROR_TIMEOUT); with QS_TIMER as the mask a posted message did not
+  end the wait; the last error is left alone on success.
+Wine before: stubs in user32.spec.
+Change: SetBrokeredForeground returns FALSE with ERROR_INVALID_PARAMETER.
+WaitAvailableMessageEx(mask, timeout) is MsgWaitForMultipleObjectsEx with
+no handles, MWMO_INPUTAVAILABLE, the mask limited to QS_ALLINPUT and 0 as
+an infinite timeout; TRUE on a message, FALSE with ERROR_TIMEOUT on a
+timeout.
+Not verified against Windows (chosen here): what explorer itself gets
+from SetBrokeredForeground (it may be allowed what an ordinary program is
+not; explorer carried on with FALSE); the meaning of 2530's third value
+(1 from explorer; a test with 0 also waited); the mask bits above
+QS_ALLINPUT (0x3cff has 0x800, 0x1000, 0x2000), which Wine's queues do
+not have.
+---
+ dlls/user32/user32.spec |  4 ++--
+ dlls/user32/win.c       | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 699ae28..e329b4e 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -34,7 +34,7 @@
+ 2519 stub -noname EnableMouseInputForCursorSuppression  # NtUserEnableMouseInputForCursorSuppression
+ 2520 stub -noname IsMouseInputEnabled  # NtUserIsMouseInputEnabled
+ 2521 stub GetProcessUIContextInformation  # NtUserGetProcessUIContextInformation
+-2522 stub -noname SetBrokeredForeground  # NtUserSetBrokeredForeground
++2522 stdcall -noname SetBrokeredForeground(long)  # NtUserSetBrokeredForeground
+ 2523 stub @
+ 2524 stub @
+ 2525 stub @
+@@ -42,7 +42,7 @@
+ 2527 stub @
+ 2528 stub IsThreadMessageQueueAttached  # NtUserThreadMessageQueueAttached
+ 2529 stub -noname DisableImmersiveOwner  # NtUserDisableImmersiveOwner
+-2530 stub -noname WaitAvailableMessageEx  # NtUserWaitAvailableMessageEx
++2530 stdcall -noname WaitAvailableMessageEx(long long)  # NtUserWaitAvailableMessageEx
+ 2531 stub -noname SetCalibrationData  # NtUserSetCalibrationData
+ 2532 stub -noname SetDisplayMapping  # NtUserSetDisplayMapping
+ 2533 stub -noname CanBrokerForceForeground  # NtUserCanBrokerForceForeground
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index cd7e658..c25c0dc 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1950,3 +1950,35 @@ WORD WINAPI TileChildWindows( HWND parent, UINT flags )
+ {
+     return TileWindows( parent, flags, NULL, 0, NULL );
+ }
++
++/***********************************************************************
++ *		SetBrokeredForeground (USER32.2522)
++ *
++ * Undocumented. On Windows 8.1 an ordinary program gets FALSE and
++ * ERROR_INVALID_PARAMETER, for its own window and for NULL.
++ */
++BOOL WINAPI SetBrokeredForeground( HWND hwnd )
++{
++    FIXME( "%p: not supported\n", hwnd );
++    SetLastError( ERROR_INVALID_PARAMETER );
++    return FALSE;
++}
++
++/***********************************************************************
++ *		WaitAvailableMessageEx (USER32.2530)
++ *
++ * Undocumented. Waits until a message that matches the wake mask is in the
++ * queue, also one that is already there; a timeout of 0 waits forever.
++ */
++BOOL WINAPI WaitAvailableMessageEx( UINT mask, DWORD timeout )
++{
++    DWORD ret;
++
++    TRACE( "%#x, %lu\n", mask, timeout );
++
++    ret = MsgWaitForMultipleObjectsEx( 0, NULL, timeout ? timeout : INFINITE, mask & QS_ALLINPUT,
++                                       MWMO_INPUTAVAILABLE );
++    if (ret == WAIT_OBJECT_0) return TRUE;
++    if (ret == WAIT_TIMEOUT) SetLastError( ERROR_TIMEOUT );
++    return FALSE;
++}

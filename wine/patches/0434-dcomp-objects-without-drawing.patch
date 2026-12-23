@@ -1,0 +1,3148 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: Objects that accept calls, without drawing
+
+Purpose: Windows 8.1's explorer.exe calls
+DCompositionCreateDevice2(dxgi device, IID_IDCompositionDevice, &device)
+while creating its taskbar (relay log, run 38). Wine answered E_NOTIMPL
+and explorer's main thread then stopped itself with c0000602 (runs
+38-40). With this patch explorer creates a device, a target for its
+window and a visual, sets the root, and goes on (run 41).
+Windows behavior: from dcompprobe.exe (localres/win81/probes/dcomp/),
+an ordinary program that uses only the public API of dcomp.h, run on a
+Windows 8.1 VM. Its 87 output lines are the reference; under Wine with
+this patch 83 are identical. The 4 that differ:
+  - currentCompositionRate: 64/1 on the VM, 60/1 here (fixed value);
+  - BeginDraw: Windows hands out a 768 x 576 shared texture and an
+    offset into it; here each surface has its own texture of its own
+    size and the offset is the corner of the rectangle asked for (2
+    lines);
+  - the device's reference count after the program's last Release
+    (1 or 3 on Windows, 0 here).
+Method lists and interface IDs: Wine's include/dcomp.idl and
+include/dcompanimation.idl.
+Wine before: DCompositionCreateDevice, DCompositionCreateDevice2 and
+DCompositionCreateDevice3 return E_NOTIMPL.
+Change: DCompositionCreateDevice and DCompositionCreateDevice2 create a
+device (IDCompositionDevice, IDCompositionDevice2,
+IDCompositionDesktopDevice). Targets and visuals keep their tree and
+give Windows 8.1's error codes (see visual.c). Surfaces create a
+Direct3D 11 render-target texture on BeginDraw. Transforms, clips,
+effect groups and animations accept every call and keep nothing
+(objects.c, generated from the method lists in dcomp.idl).
+Not verified (chosen here): Commit draws nothing, so nothing a program
+composes reaches the screen. CreateSurfaceFromHandle and
+CreateSurfaceFactory return E_NOTIMPL. Formats accepted by CreateSurface
+are the three MSDN lists; only B8G8R8A8 and R32G32B32A32_FLOAT were
+tried on the VM. Arguments the probe did not try (NULL out pointers)
+return E_INVALIDARG. DCompositionCreateDevice3 is unchanged.
+---
+ dlls/dcomp/Makefile.in     |    7 +-
+ dlls/dcomp/dcomp_private.h |   64 ++
+ dlls/dcomp/device.c        |  500 ++++++++++++-
+ dlls/dcomp/guid.c          |   12 +
+ dlls/dcomp/objects.c       | 1668 ++++++++++++++++++++++++++++++++++++++++++++
+ dlls/dcomp/surface.c       |  327 +++++++++
+ dlls/dcomp/visual.c        |  453 ++++++++++++
+ 7 files changed, 3019 insertions(+), 12 deletions(-)
+diff --git a/dlls/dcomp/Makefile.in b/dlls/dcomp/Makefile.in
+index d48b901..c0a9da9 100644
+--- a/dlls/dcomp/Makefile.in
++++ b/dlls/dcomp/Makefile.in
+@@ -1,7 +1,12 @@
+ MODULE    = dcomp.dll
++IMPORTS   = dxguid uuid user32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+ 	device.c \
+-	version.rc
++	guid.c \
++	objects.c \
++	surface.c \
++	version.rc \
++	visual.c
+diff --git a/dlls/dcomp/dcomp_private.h b/dlls/dcomp/dcomp_private.h
+new file mode 100644
+index 0000000..81f6499
+--- /dev/null
++++ b/dlls/dcomp/dcomp_private.h
+@@ -0,0 +1,64 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++#ifndef __WINE_DCOMP_PRIVATE_H
++#define __WINE_DCOMP_PRIVATE_H
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "objidl.h"
++#include "d3d11.h"
++#include "dxgi.h"
++#include "dcomp.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++
++struct composition_device
++{
++    IDCompositionDevice IDCompositionDevice_iface;
++    IDCompositionDesktopDevice IDCompositionDesktopDevice_iface;
++    LONG refcount;
++    ID3D11Device *d3d11;
++};
++
++HRESULT target_create(HWND hwnd, BOOL topmost, IDCompositionTarget **out);
++HRESULT visual_create(IDCompositionVisual2 **out);
++HRESULT surface_create(struct composition_device *device, UINT width, UINT height, DXGI_FORMAT format,
++        DXGI_ALPHA_MODE alpha_mode, BOOL is_virtual, IDCompositionVirtualSurface **out);
++HRESULT hwnd_surface_create(HWND hwnd, IUnknown **out);
++
++HRESULT translate_transform_create(IDCompositionTranslateTransform **out);
++HRESULT scale_transform_create(IDCompositionScaleTransform **out);
++HRESULT rotate_transform_create(IDCompositionRotateTransform **out);
++HRESULT skew_transform_create(IDCompositionSkewTransform **out);
++HRESULT matrix_transform_create(IDCompositionMatrixTransform **out);
++HRESULT transform_group_create(IDCompositionTransform **out);
++HRESULT translate_transform_3d_create(IDCompositionTranslateTransform3D **out);
++HRESULT scale_transform_3d_create(IDCompositionScaleTransform3D **out);
++HRESULT rotate_transform_3d_create(IDCompositionRotateTransform3D **out);
++HRESULT matrix_transform_3d_create(IDCompositionMatrixTransform3D **out);
++HRESULT transform_3d_group_create(IDCompositionTransform3D **out);
++HRESULT effect_group_create(IDCompositionEffectGroup **out);
++HRESULT rectangle_clip_create(IDCompositionRectangleClip **out);
++HRESULT animation_create(IDCompositionAnimation **out);
++
++#endif /* __WINE_DCOMP_PRIVATE_H */
+diff --git a/dlls/dcomp/device.c b/dlls/dcomp/device.c
+index 2744d75..870e10e 100644
+--- a/dlls/dcomp/device.c
++++ b/dlls/dcomp/device.c
+@@ -1,5 +1,6 @@
+ /*
+  * Copyright 2020 Nikolay Sivov for CodeWeavers
++ * Copyright 2026 win4wine contributors
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -15,30 +16,507 @@
+  * License along with this library; if not, write to the Free Software
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+-#include <stdarg.h>
+-
+-#include "windef.h"
+-#include "winbase.h"
+-#include "objidl.h"
+-#include "dxgi.h"
+-#include "wine/debug.h"
++#include "dcomp_private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
+ 
+-HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
++/* Windows 8.1 answers, from dcompprobe.exe on a Windows 8.1 VM:
++ *   DCompositionCreateDevice2(dxgi device, IDCompositionDevice)          S_OK
++ *   DCompositionCreateDevice2(dxgi device, IDCompositionDesktopDevice)   S_OK
++ *   DCompositionCreateDevice2(dxgi device, IDCompositionDevice2)         E_NOINTERFACE
++ *   DCompositionCreateDevice2(dxgi device, IDXGIDevice)                  E_NOINTERFACE
++ *   DCompositionCreateDevice2(NULL, IDCompositionDevice)                 S_OK
++ *   DCompositionCreateDevice2(d3d11 device, IDCompositionDevice)         S_OK
++ * and the device answers QueryInterface for IUnknown, IDCompositionDevice,
++ * IDCompositionDevice2 and IDCompositionDesktopDevice. */
++
++static inline struct composition_device *impl_from_IDCompositionDevice(IDCompositionDevice *iface)
++{
++    return CONTAINING_RECORD(iface, struct composition_device, IDCompositionDevice_iface);
++}
++
++static inline struct composition_device *impl_from_IDCompositionDesktopDevice(IDCompositionDesktopDevice *iface)
++{
++    return CONTAINING_RECORD(iface, struct composition_device, IDCompositionDesktopDevice_iface);
++}
++
++static HRESULT device_query_interface(struct composition_device *device, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", device, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionDevice))
++        *out = &device->IDCompositionDevice_iface;
++    else if (IsEqualGUID(iid, &IID_IDCompositionDevice2) || IsEqualGUID(iid, &IID_IDCompositionDesktopDevice))
++        *out = &device->IDCompositionDesktopDevice_iface;
++    else
++    {
++        WARN("%s not implemented.\n", debugstr_guid(iid));
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static ULONG device_addref(struct composition_device *device)
+ {
+-    FIXME("%p, %s, %p.\n", dxgi_device, debugstr_guid(iid), device);
++    ULONG refcount = InterlockedIncrement(&device->refcount);
+ 
++    TRACE("%p, refcount %lu.\n", device, refcount);
++    return refcount;
++}
++
++static ULONG device_release(struct composition_device *device)
++{
++    ULONG refcount = InterlockedDecrement(&device->refcount);
++
++    TRACE("%p, refcount %lu.\n", device, refcount);
++    if (!refcount)
++    {
++        if (device->d3d11)
++            ID3D11Device_Release(device->d3d11);
++        free(device);
++    }
++    return refcount;
++}
++
++static HRESULT device_commit(struct composition_device *device)
++{
++    /* Nothing reaches the screen yet: the objects only keep their tree. */
++    TRACE("%p.\n", device);
++    return S_OK;
++}
++
++static HRESULT device_get_frame_statistics(struct composition_device *device, DCOMPOSITION_FRAME_STATISTICS *statistics)
++{
++    TRACE("%p, %p.\n", device, statistics);
++
++    if (!statistics)
++        return E_INVALIDARG;
++    QueryPerformanceFrequency(&statistics->timeFrequency);
++    QueryPerformanceCounter(&statistics->currentTime);
++    statistics->lastFrameTime = statistics->currentTime;
++    statistics->nextEstimatedFrameTime.QuadPart = statistics->currentTime.QuadPart + statistics->timeFrequency.QuadPart / 60;
++    statistics->currentCompositionRate.Numerator = 60;
++    statistics->currentCompositionRate.Denominator = 1;
++    return S_OK;
++}
++
++static HRESULT device_create_target_for_hwnd(struct composition_device *device, HWND hwnd, BOOL topmost,
++        IDCompositionTarget **target)
++{
++    TRACE("%p, %p, %d, %p.\n", device, hwnd, topmost, target);
++
++    if (!target)
++        return E_INVALIDARG;
++    *target = NULL;
++    return target_create(hwnd, topmost, target);
++}
++
++static HRESULT device_create_surface(struct composition_device *device, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, BOOL is_virtual, void **surface)
++{
++    TRACE("%p, %u, %u, %#x, %#x, %d, %p.\n", device, width, height, format, alpha_mode, is_virtual, surface);
++
++    if (!surface)
++        return E_INVALIDARG;
++    *surface = NULL;
++    return surface_create(device, width, height, format, alpha_mode, is_virtual, (IDCompositionVirtualSurface **)surface);
++}
++
++static HRESULT device_create_surface_from_handle(struct composition_device *device, HANDLE handle, IUnknown **surface)
++{
++    FIXME("%p, %p, %p stub!\n", device, handle, surface);
++
++    if (surface)
++        *surface = NULL;
+     return E_NOTIMPL;
+ }
+ 
+-HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)
++static HRESULT device_create_surface_from_hwnd(struct composition_device *device, HWND hwnd, IUnknown **surface)
+ {
+-    FIXME("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
++    TRACE("%p, %p, %p.\n", device, hwnd, surface);
++
++    if (!surface)
++        return E_INVALIDARG;
++    *surface = NULL;
++    return hwnd_surface_create(hwnd, surface);
++}
++
++static HRESULT device_create_transform_group(struct composition_device *device, IDCompositionTransform **transforms,
++        UINT elements, IDCompositionTransform **group)
++{
++    TRACE("%p, %p, %u, %p.\n", device, transforms, elements, group);
+ 
++    if (!group)
++        return E_INVALIDARG;
++    *group = NULL;
++    if (!transforms || !elements)
++        return E_INVALIDARG;
++    return transform_group_create(group);
++}
++
++static HRESULT device_create_transform_3d_group(struct composition_device *device, IDCompositionTransform3D **transforms,
++        UINT elements, IDCompositionTransform3D **group)
++{
++    TRACE("%p, %p, %u, %p.\n", device, transforms, elements, group);
++
++    if (!group)
++        return E_INVALIDARG;
++    *group = NULL;
++    if (!transforms || !elements)
++        return E_INVALIDARG;
++    return transform_3d_group_create(group);
++}
++
++#define CREATE_OBJECT(name, type) \
++    static HRESULT device_create_##name(type **out) \
++    { \
++        TRACE("%p.\n", out); \
++        if (!out) return E_INVALIDARG; \
++        *out = NULL; \
++        return name##_create(out); \
++    }
++
++CREATE_OBJECT(translate_transform, IDCompositionTranslateTransform)
++CREATE_OBJECT(scale_transform, IDCompositionScaleTransform)
++CREATE_OBJECT(rotate_transform, IDCompositionRotateTransform)
++CREATE_OBJECT(skew_transform, IDCompositionSkewTransform)
++CREATE_OBJECT(matrix_transform, IDCompositionMatrixTransform)
++CREATE_OBJECT(translate_transform_3d, IDCompositionTranslateTransform3D)
++CREATE_OBJECT(scale_transform_3d, IDCompositionScaleTransform3D)
++CREATE_OBJECT(rotate_transform_3d, IDCompositionRotateTransform3D)
++CREATE_OBJECT(matrix_transform_3d, IDCompositionMatrixTransform3D)
++CREATE_OBJECT(effect_group, IDCompositionEffectGroup)
++CREATE_OBJECT(rectangle_clip, IDCompositionRectangleClip)
++CREATE_OBJECT(animation, IDCompositionAnimation)
++
++/* IDCompositionDevice */
++
++static HRESULT STDMETHODCALLTYPE device_QueryInterface(IDCompositionDevice *iface, REFIID iid, void **out)
++{
++    return device_query_interface(impl_from_IDCompositionDevice(iface), iid, out);
++}
++
++static ULONG STDMETHODCALLTYPE device_AddRef(IDCompositionDevice *iface)
++{
++    return device_addref(impl_from_IDCompositionDevice(iface));
++}
++
++static ULONG STDMETHODCALLTYPE device_Release(IDCompositionDevice *iface)
++{
++    return device_release(impl_from_IDCompositionDevice(iface));
++}
++
++static HRESULT STDMETHODCALLTYPE device_Commit(IDCompositionDevice *iface)
++{
++    return device_commit(impl_from_IDCompositionDevice(iface));
++}
++
++static HRESULT STDMETHODCALLTYPE device_WaitForCommitCompletion(IDCompositionDevice *iface)
++{
++    TRACE("%p.\n", iface);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE device_GetFrameStatistics(IDCompositionDevice *iface, DCOMPOSITION_FRAME_STATISTICS *statistics)
++{
++    return device_get_frame_statistics(impl_from_IDCompositionDevice(iface), statistics);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateTargetForHwnd(IDCompositionDevice *iface, HWND hwnd, BOOL topmost,
++        IDCompositionTarget **target)
++{
++    return device_create_target_for_hwnd(impl_from_IDCompositionDevice(iface), hwnd, topmost, target);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateVisual(IDCompositionDevice *iface, IDCompositionVisual **visual)
++{
++    TRACE("%p, %p.\n", iface, visual);
++
++    if (!visual)
++        return E_INVALIDARG;
++    return visual_create((IDCompositionVisual2 **)visual);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateSurface(IDCompositionDevice *iface, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **surface)
++{
++    return device_create_surface(impl_from_IDCompositionDevice(iface), width, height, format, alpha_mode, FALSE, (void **)surface);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateVirtualSurface(IDCompositionDevice *iface, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionVirtualSurface **surface)
++{
++    return device_create_surface(impl_from_IDCompositionDevice(iface), width, height, format, alpha_mode, TRUE, (void **)surface);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateSurfaceFromHandle(IDCompositionDevice *iface, HANDLE handle, IUnknown **surface)
++{
++    return device_create_surface_from_handle(impl_from_IDCompositionDevice(iface), handle, surface);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateSurfaceFromHwnd(IDCompositionDevice *iface, HWND hwnd, IUnknown **surface)
++{
++    return device_create_surface_from_hwnd(impl_from_IDCompositionDevice(iface), hwnd, surface);
++}
++
++#define DEVICE_CREATE(prefix, iface_type, method, name, type) \
++    static HRESULT STDMETHODCALLTYPE prefix##_##method(iface_type *iface, type **out) \
++    { \
++        TRACE("%p, %p.\n", iface, out); \
++        return device_create_##name(out); \
++    }
++
++DEVICE_CREATE(device, IDCompositionDevice, CreateTranslateTransform, translate_transform, IDCompositionTranslateTransform)
++DEVICE_CREATE(device, IDCompositionDevice, CreateScaleTransform, scale_transform, IDCompositionScaleTransform)
++DEVICE_CREATE(device, IDCompositionDevice, CreateRotateTransform, rotate_transform, IDCompositionRotateTransform)
++DEVICE_CREATE(device, IDCompositionDevice, CreateSkewTransform, skew_transform, IDCompositionSkewTransform)
++DEVICE_CREATE(device, IDCompositionDevice, CreateMatrixTransform, matrix_transform, IDCompositionMatrixTransform)
++DEVICE_CREATE(device, IDCompositionDevice, CreateTranslateTransform3D, translate_transform_3d, IDCompositionTranslateTransform3D)
++DEVICE_CREATE(device, IDCompositionDevice, CreateScaleTransform3D, scale_transform_3d, IDCompositionScaleTransform3D)
++DEVICE_CREATE(device, IDCompositionDevice, CreateRotateTransform3D, rotate_transform_3d, IDCompositionRotateTransform3D)
++DEVICE_CREATE(device, IDCompositionDevice, CreateMatrixTransform3D, matrix_transform_3d, IDCompositionMatrixTransform3D)
++DEVICE_CREATE(device, IDCompositionDevice, CreateEffectGroup, effect_group, IDCompositionEffectGroup)
++DEVICE_CREATE(device, IDCompositionDevice, CreateRectangleClip, rectangle_clip, IDCompositionRectangleClip)
++DEVICE_CREATE(device, IDCompositionDevice, CreateAnimation, animation, IDCompositionAnimation)
++
++static HRESULT STDMETHODCALLTYPE device_CreateTransformGroup(IDCompositionDevice *iface, IDCompositionTransform **transforms,
++        UINT elements, IDCompositionTransform **group)
++{
++    return device_create_transform_group(impl_from_IDCompositionDevice(iface), transforms, elements, group);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CreateTransform3DGroup(IDCompositionDevice *iface, IDCompositionTransform3D **transforms,
++        UINT elements, IDCompositionTransform3D **group)
++{
++    return device_create_transform_3d_group(impl_from_IDCompositionDevice(iface), transforms, elements, group);
++}
++
++static HRESULT STDMETHODCALLTYPE device_CheckDeviceState(IDCompositionDevice *iface, BOOL *valid)
++{
++    TRACE("%p, %p.\n", iface, valid);
++
++    if (!valid)
++        return E_INVALIDARG;
++    *valid = TRUE;
++    return S_OK;
++}
++
++static const IDCompositionDeviceVtbl device_vtbl =
++{
++    device_QueryInterface,
++    device_AddRef,
++    device_Release,
++    device_Commit,
++    device_WaitForCommitCompletion,
++    device_GetFrameStatistics,
++    device_CreateTargetForHwnd,
++    device_CreateVisual,
++    device_CreateSurface,
++    device_CreateVirtualSurface,
++    device_CreateSurfaceFromHandle,
++    device_CreateSurfaceFromHwnd,
++    device_CreateTranslateTransform,
++    device_CreateScaleTransform,
++    device_CreateRotateTransform,
++    device_CreateSkewTransform,
++    device_CreateMatrixTransform,
++    device_CreateTransformGroup,
++    device_CreateTranslateTransform3D,
++    device_CreateScaleTransform3D,
++    device_CreateRotateTransform3D,
++    device_CreateMatrixTransform3D,
++    device_CreateTransform3DGroup,
++    device_CreateEffectGroup,
++    device_CreateRectangleClip,
++    device_CreateAnimation,
++    device_CheckDeviceState,
++};
++
++/* IDCompositionDesktopDevice, which is also IDCompositionDevice2 */
++
++static HRESULT STDMETHODCALLTYPE desktop_device_QueryInterface(IDCompositionDesktopDevice *iface, REFIID iid, void **out)
++{
++    return device_query_interface(impl_from_IDCompositionDesktopDevice(iface), iid, out);
++}
++
++static ULONG STDMETHODCALLTYPE desktop_device_AddRef(IDCompositionDesktopDevice *iface)
++{
++    return device_addref(impl_from_IDCompositionDesktopDevice(iface));
++}
++
++static ULONG STDMETHODCALLTYPE desktop_device_Release(IDCompositionDesktopDevice *iface)
++{
++    return device_release(impl_from_IDCompositionDesktopDevice(iface));
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_Commit(IDCompositionDesktopDevice *iface)
++{
++    return device_commit(impl_from_IDCompositionDesktopDevice(iface));
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_WaitForCommitCompletion(IDCompositionDesktopDevice *iface)
++{
++    TRACE("%p.\n", iface);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_GetFrameStatistics(IDCompositionDesktopDevice *iface,
++        DCOMPOSITION_FRAME_STATISTICS *statistics)
++{
++    return device_get_frame_statistics(impl_from_IDCompositionDesktopDevice(iface), statistics);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateVisual(IDCompositionDesktopDevice *iface, IDCompositionVisual2 **visual)
++{
++    TRACE("%p, %p.\n", iface, visual);
++
++    if (!visual)
++        return E_INVALIDARG;
++    return visual_create(visual);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateSurfaceFactory(IDCompositionDesktopDevice *iface,
++        IUnknown *rendering_device, IDCompositionSurfaceFactory **factory)
++{
++    FIXME("%p, %p, %p stub!\n", iface, rendering_device, factory);
++
++    if (factory)
++        *factory = NULL;
+     return E_NOTIMPL;
+ }
+ 
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateSurface(IDCompositionDesktopDevice *iface, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **surface)
++{
++    return device_create_surface(impl_from_IDCompositionDesktopDevice(iface), width, height, format, alpha_mode, FALSE, (void **)surface);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateVirtualSurface(IDCompositionDesktopDevice *iface, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionVirtualSurface **surface)
++{
++    return device_create_surface(impl_from_IDCompositionDesktopDevice(iface), width, height, format, alpha_mode, TRUE, (void **)surface);
++}
++
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateTranslateTransform, translate_transform, IDCompositionTranslateTransform)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateScaleTransform, scale_transform, IDCompositionScaleTransform)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateRotateTransform, rotate_transform, IDCompositionRotateTransform)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateSkewTransform, skew_transform, IDCompositionSkewTransform)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateMatrixTransform, matrix_transform, IDCompositionMatrixTransform)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateTranslateTransform3D, translate_transform_3d, IDCompositionTranslateTransform3D)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateScaleTransform3D, scale_transform_3d, IDCompositionScaleTransform3D)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateRotateTransform3D, rotate_transform_3d, IDCompositionRotateTransform3D)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateMatrixTransform3D, matrix_transform_3d, IDCompositionMatrixTransform3D)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateEffectGroup, effect_group, IDCompositionEffectGroup)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateRectangleClip, rectangle_clip, IDCompositionRectangleClip)
++DEVICE_CREATE(desktop_device, IDCompositionDesktopDevice, CreateAnimation, animation, IDCompositionAnimation)
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateTransformGroup(IDCompositionDesktopDevice *iface,
++        IDCompositionTransform **transforms, UINT elements, IDCompositionTransform **group)
++{
++    return device_create_transform_group(impl_from_IDCompositionDesktopDevice(iface), transforms, elements, group);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateTransform3DGroup(IDCompositionDesktopDevice *iface,
++        IDCompositionTransform3D **transforms, UINT elements, IDCompositionTransform3D **group)
++{
++    return device_create_transform_3d_group(impl_from_IDCompositionDesktopDevice(iface), transforms, elements, group);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateTargetForHwnd(IDCompositionDesktopDevice *iface, HWND hwnd,
++        BOOL topmost, IDCompositionTarget **target)
++{
++    return device_create_target_for_hwnd(impl_from_IDCompositionDesktopDevice(iface), hwnd, topmost, target);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateSurfaceFromHandle(IDCompositionDesktopDevice *iface,
++        HANDLE handle, IUnknown **surface)
++{
++    return device_create_surface_from_handle(impl_from_IDCompositionDesktopDevice(iface), handle, surface);
++}
++
++static HRESULT STDMETHODCALLTYPE desktop_device_CreateSurfaceFromHwnd(IDCompositionDesktopDevice *iface,
++        HWND hwnd, IUnknown **surface)
++{
++    return device_create_surface_from_hwnd(impl_from_IDCompositionDesktopDevice(iface), hwnd, surface);
++}
++
++static const IDCompositionDesktopDeviceVtbl desktop_device_vtbl =
++{
++    desktop_device_QueryInterface,
++    desktop_device_AddRef,
++    desktop_device_Release,
++    desktop_device_Commit,
++    desktop_device_WaitForCommitCompletion,
++    desktop_device_GetFrameStatistics,
++    desktop_device_CreateVisual,
++    desktop_device_CreateSurfaceFactory,
++    desktop_device_CreateSurface,
++    desktop_device_CreateVirtualSurface,
++    desktop_device_CreateTranslateTransform,
++    desktop_device_CreateScaleTransform,
++    desktop_device_CreateRotateTransform,
++    desktop_device_CreateSkewTransform,
++    desktop_device_CreateMatrixTransform,
++    desktop_device_CreateTransformGroup,
++    desktop_device_CreateTranslateTransform3D,
++    desktop_device_CreateScaleTransform3D,
++    desktop_device_CreateRotateTransform3D,
++    desktop_device_CreateMatrixTransform3D,
++    desktop_device_CreateTransform3DGroup,
++    desktop_device_CreateEffectGroup,
++    desktop_device_CreateRectangleClip,
++    desktop_device_CreateAnimation,
++    desktop_device_CreateTargetForHwnd,
++    desktop_device_CreateSurfaceFromHandle,
++    desktop_device_CreateSurfaceFromHwnd,
++};
++
++static HRESULT create_device(IUnknown *rendering_device, REFIID iid, void **out)
++{
++    struct composition_device *device;
++    HRESULT hr;
++
++    if (!out)
++        return E_INVALIDARG;
++    *out = NULL;
++
++    if (!IsEqualGUID(iid, &IID_IDCompositionDevice) && !IsEqualGUID(iid, &IID_IDCompositionDesktopDevice))
++    {
++        WARN("%s not supported.\n", debugstr_guid(iid));
++        return E_NOINTERFACE;
++    }
++
++    if (!(device = calloc(1, sizeof(*device))))
++        return E_OUTOFMEMORY;
++    device->IDCompositionDevice_iface.lpVtbl = &device_vtbl;
++    device->IDCompositionDesktopDevice_iface.lpVtbl = &desktop_device_vtbl;
++    device->refcount = 1;
++    if (rendering_device && FAILED(IUnknown_QueryInterface(rendering_device, &IID_ID3D11Device, (void **)&device->d3d11)))
++        FIXME("Rendering device %p is not a Direct3D 11 device; surfaces cannot be drawn.\n", rendering_device);
++
++    hr = device_query_interface(device, iid, out);
++    device_release(device);
++    TRACE("created %p.\n", *out);
++    return hr;
++}
++
++HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
++{
++    TRACE("%p, %s, %p.\n", dxgi_device, debugstr_guid(iid), device);
++
++    return create_device((IUnknown *)dxgi_device, iid, device);
++}
++
++HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)
++{
++    TRACE("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
++
++    return create_device(rendering_device, iid, device);
++}
++
+ HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering_device, REFIID iid, void **device)
+ {
+     FIXME("%p, %s, %p.\n", rendering_device, debugstr_guid(iid), device);
+diff --git a/dlls/dcomp/guid.c b/dlls/dcomp/guid.c
+new file mode 100644
+index 0000000..5d25806
+--- /dev/null
++++ b/dlls/dcomp/guid.c
+@@ -0,0 +1,12 @@
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "objidl.h"
++#include "dxgi1_5.h"
++#include "d2dbasetypes.h"
++#include "dcommon.h"
++
++#include "initguid.h"
++
++#include "dcomp.h"
+diff --git a/dlls/dcomp/objects.c b/dlls/dcomp/objects.c
+new file mode 100644
+index 0000000..9095235
+--- /dev/null
++++ b/dlls/dcomp/objects.c
+@@ -0,0 +1,1668 @@
++/* Generated from the method lists in include/dcomp.idl and
++ * include/dcompanimation.idl: objects that accept every call.  They keep
++ * nothing; each call is traced so that a +dcomp log shows what a program
++ * sets.  Windows 8.1 returns S_OK from all of the Create calls that make
++ * them (probe dcompprobe.exe on a Windows 8.1 VM). */
++
++#include "dcomp_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++struct translate_transform
++{
++    IDCompositionTranslateTransform IDCompositionTranslateTransform_iface;
++    LONG refcount;
++};
++
++static inline struct translate_transform *impl_from_IDCompositionTranslateTransform(IDCompositionTranslateTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct translate_transform, IDCompositionTranslateTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_QueryInterface(IDCompositionTranslateTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform)
++            || IsEqualGUID(iid, &IID_IDCompositionTranslateTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE translate_transform_AddRef(IDCompositionTranslateTransform *iface)
++{
++    struct translate_transform *object = impl_from_IDCompositionTranslateTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE translate_transform_Release(IDCompositionTranslateTransform *iface)
++{
++    struct translate_transform *object = impl_from_IDCompositionTranslateTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_SetOffsetXAnimation(IDCompositionTranslateTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_SetOffsetX(IDCompositionTranslateTransform *iface, float offset)
++{
++    TRACE("%p, %.8e.\n", iface, offset);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_SetOffsetYAnimation(IDCompositionTranslateTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_SetOffsetY(IDCompositionTranslateTransform *iface, float offset)
++{
++    TRACE("%p, %.8e.\n", iface, offset);
++    return S_OK;
++}
++
++static const IDCompositionTranslateTransformVtbl translate_transform_vtbl =
++{
++    translate_transform_QueryInterface,
++    translate_transform_AddRef,
++    translate_transform_Release,
++    translate_transform_SetOffsetXAnimation,
++    translate_transform_SetOffsetX,
++    translate_transform_SetOffsetYAnimation,
++    translate_transform_SetOffsetY,
++};
++
++HRESULT translate_transform_create(IDCompositionTranslateTransform **out)
++{
++    struct translate_transform *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionTranslateTransform_iface.lpVtbl = &translate_transform_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionTranslateTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct scale_transform
++{
++    IDCompositionScaleTransform IDCompositionScaleTransform_iface;
++    LONG refcount;
++};
++
++static inline struct scale_transform *impl_from_IDCompositionScaleTransform(IDCompositionScaleTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct scale_transform, IDCompositionScaleTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_QueryInterface(IDCompositionScaleTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform)
++            || IsEqualGUID(iid, &IID_IDCompositionScaleTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE scale_transform_AddRef(IDCompositionScaleTransform *iface)
++{
++    struct scale_transform *object = impl_from_IDCompositionScaleTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE scale_transform_Release(IDCompositionScaleTransform *iface)
++{
++    struct scale_transform *object = impl_from_IDCompositionScaleTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetScaleXAnimation(IDCompositionScaleTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetScaleX(IDCompositionScaleTransform *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetScaleYAnimation(IDCompositionScaleTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetScaleY(IDCompositionScaleTransform *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetCenterXAnimation(IDCompositionScaleTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetCenterX(IDCompositionScaleTransform *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetCenterYAnimation(IDCompositionScaleTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_SetCenterY(IDCompositionScaleTransform *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static const IDCompositionScaleTransformVtbl scale_transform_vtbl =
++{
++    scale_transform_QueryInterface,
++    scale_transform_AddRef,
++    scale_transform_Release,
++    scale_transform_SetScaleXAnimation,
++    scale_transform_SetScaleX,
++    scale_transform_SetScaleYAnimation,
++    scale_transform_SetScaleY,
++    scale_transform_SetCenterXAnimation,
++    scale_transform_SetCenterX,
++    scale_transform_SetCenterYAnimation,
++    scale_transform_SetCenterY,
++};
++
++HRESULT scale_transform_create(IDCompositionScaleTransform **out)
++{
++    struct scale_transform *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionScaleTransform_iface.lpVtbl = &scale_transform_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionScaleTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct rotate_transform
++{
++    IDCompositionRotateTransform IDCompositionRotateTransform_iface;
++    LONG refcount;
++};
++
++static inline struct rotate_transform *impl_from_IDCompositionRotateTransform(IDCompositionRotateTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct rotate_transform, IDCompositionRotateTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_QueryInterface(IDCompositionRotateTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform)
++            || IsEqualGUID(iid, &IID_IDCompositionRotateTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE rotate_transform_AddRef(IDCompositionRotateTransform *iface)
++{
++    struct rotate_transform *object = impl_from_IDCompositionRotateTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE rotate_transform_Release(IDCompositionRotateTransform *iface)
++{
++    struct rotate_transform *object = impl_from_IDCompositionRotateTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetAngleAnimation(IDCompositionRotateTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetAngle(IDCompositionRotateTransform *iface, float angle)
++{
++    TRACE("%p, %.8e.\n", iface, angle);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetCenterXAnimation(IDCompositionRotateTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetCenterX(IDCompositionRotateTransform *iface, float center_x)
++{
++    TRACE("%p, %.8e.\n", iface, center_x);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetCenterYAnimation(IDCompositionRotateTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_SetCenterY(IDCompositionRotateTransform *iface, float center_y)
++{
++    TRACE("%p, %.8e.\n", iface, center_y);
++    return S_OK;
++}
++
++static const IDCompositionRotateTransformVtbl rotate_transform_vtbl =
++{
++    rotate_transform_QueryInterface,
++    rotate_transform_AddRef,
++    rotate_transform_Release,
++    rotate_transform_SetAngleAnimation,
++    rotate_transform_SetAngle,
++    rotate_transform_SetCenterXAnimation,
++    rotate_transform_SetCenterX,
++    rotate_transform_SetCenterYAnimation,
++    rotate_transform_SetCenterY,
++};
++
++HRESULT rotate_transform_create(IDCompositionRotateTransform **out)
++{
++    struct rotate_transform *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionRotateTransform_iface.lpVtbl = &rotate_transform_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionRotateTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct skew_transform
++{
++    IDCompositionSkewTransform IDCompositionSkewTransform_iface;
++    LONG refcount;
++};
++
++static inline struct skew_transform *impl_from_IDCompositionSkewTransform(IDCompositionSkewTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct skew_transform, IDCompositionSkewTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_QueryInterface(IDCompositionSkewTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform)
++            || IsEqualGUID(iid, &IID_IDCompositionSkewTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE skew_transform_AddRef(IDCompositionSkewTransform *iface)
++{
++    struct skew_transform *object = impl_from_IDCompositionSkewTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE skew_transform_Release(IDCompositionSkewTransform *iface)
++{
++    struct skew_transform *object = impl_from_IDCompositionSkewTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetAngleXAnimation(IDCompositionSkewTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetAngleX(IDCompositionSkewTransform *iface, float angle)
++{
++    TRACE("%p, %.8e.\n", iface, angle);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetAngleYAnimation(IDCompositionSkewTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetAngleY(IDCompositionSkewTransform *iface, float angle)
++{
++    TRACE("%p, %.8e.\n", iface, angle);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetCenterXAnimation(IDCompositionSkewTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetCenterX(IDCompositionSkewTransform *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetCenterYAnimation(IDCompositionSkewTransform *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE skew_transform_SetCenterY(IDCompositionSkewTransform *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static const IDCompositionSkewTransformVtbl skew_transform_vtbl =
++{
++    skew_transform_QueryInterface,
++    skew_transform_AddRef,
++    skew_transform_Release,
++    skew_transform_SetAngleXAnimation,
++    skew_transform_SetAngleX,
++    skew_transform_SetAngleYAnimation,
++    skew_transform_SetAngleY,
++    skew_transform_SetCenterXAnimation,
++    skew_transform_SetCenterX,
++    skew_transform_SetCenterYAnimation,
++    skew_transform_SetCenterY,
++};
++
++HRESULT skew_transform_create(IDCompositionSkewTransform **out)
++{
++    struct skew_transform *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionSkewTransform_iface.lpVtbl = &skew_transform_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionSkewTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct matrix_transform
++{
++    IDCompositionMatrixTransform IDCompositionMatrixTransform_iface;
++    LONG refcount;
++};
++
++static inline struct matrix_transform *impl_from_IDCompositionMatrixTransform(IDCompositionMatrixTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct matrix_transform, IDCompositionMatrixTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_QueryInterface(IDCompositionMatrixTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform)
++            || IsEqualGUID(iid, &IID_IDCompositionMatrixTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE matrix_transform_AddRef(IDCompositionMatrixTransform *iface)
++{
++    struct matrix_transform *object = impl_from_IDCompositionMatrixTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE matrix_transform_Release(IDCompositionMatrixTransform *iface)
++{
++    struct matrix_transform *object = impl_from_IDCompositionMatrixTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_SetMatrix(IDCompositionMatrixTransform *iface, const D2D_MATRIX_3X2_F *matrix)
++{
++    TRACE("%p, %p.\n", iface, matrix);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_SetMatrixElementAnimation(IDCompositionMatrixTransform *iface, int row, int column, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %d, %d, %p.\n", iface, row, column, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_SetMatrixElement(IDCompositionMatrixTransform *iface, int row, int column, float value)
++{
++    TRACE("%p, %d, %d, %.8e.\n", iface, row, column, value);
++    return S_OK;
++}
++
++static const IDCompositionMatrixTransformVtbl matrix_transform_vtbl =
++{
++    matrix_transform_QueryInterface,
++    matrix_transform_AddRef,
++    matrix_transform_Release,
++    matrix_transform_SetMatrix,
++    matrix_transform_SetMatrixElementAnimation,
++    matrix_transform_SetMatrixElement,
++};
++
++HRESULT matrix_transform_create(IDCompositionMatrixTransform **out)
++{
++    struct matrix_transform *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionMatrixTransform_iface.lpVtbl = &matrix_transform_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionMatrixTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct transform_group
++{
++    IDCompositionTransform IDCompositionTransform_iface;
++    LONG refcount;
++};
++
++static inline struct transform_group *impl_from_IDCompositionTransform(IDCompositionTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct transform_group, IDCompositionTransform_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE transform_group_QueryInterface(IDCompositionTransform *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE transform_group_AddRef(IDCompositionTransform *iface)
++{
++    struct transform_group *object = impl_from_IDCompositionTransform(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE transform_group_Release(IDCompositionTransform *iface)
++{
++    struct transform_group *object = impl_from_IDCompositionTransform(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static const IDCompositionTransformVtbl transform_group_vtbl =
++{
++    transform_group_QueryInterface,
++    transform_group_AddRef,
++    transform_group_Release,
++};
++
++HRESULT transform_group_create(IDCompositionTransform **out)
++{
++    struct transform_group *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionTransform_iface.lpVtbl = &transform_group_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionTransform_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct translate_transform_3d
++{
++    IDCompositionTranslateTransform3D IDCompositionTranslateTransform3D_iface;
++    LONG refcount;
++};
++
++static inline struct translate_transform_3d *impl_from_IDCompositionTranslateTransform3D(IDCompositionTranslateTransform3D *iface)
++{
++    return CONTAINING_RECORD(iface, struct translate_transform_3d, IDCompositionTranslateTransform3D_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_QueryInterface(IDCompositionTranslateTransform3D *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionTranslateTransform3D))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE translate_transform_3d_AddRef(IDCompositionTranslateTransform3D *iface)
++{
++    struct translate_transform_3d *object = impl_from_IDCompositionTranslateTransform3D(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE translate_transform_3d_Release(IDCompositionTranslateTransform3D *iface)
++{
++    struct translate_transform_3d *object = impl_from_IDCompositionTranslateTransform3D(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetXAnimation(IDCompositionTranslateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetX(IDCompositionTranslateTransform3D *iface, float offset)
++{
++    TRACE("%p, %.8e.\n", iface, offset);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetYAnimation(IDCompositionTranslateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetY(IDCompositionTranslateTransform3D *iface, float offset)
++{
++    TRACE("%p, %.8e.\n", iface, offset);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetZAnimation(IDCompositionTranslateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE translate_transform_3d_SetOffsetZ(IDCompositionTranslateTransform3D *iface, float offset)
++{
++    TRACE("%p, %.8e.\n", iface, offset);
++    return S_OK;
++}
++
++static const IDCompositionTranslateTransform3DVtbl translate_transform_3d_vtbl =
++{
++    translate_transform_3d_QueryInterface,
++    translate_transform_3d_AddRef,
++    translate_transform_3d_Release,
++    translate_transform_3d_SetOffsetXAnimation,
++    translate_transform_3d_SetOffsetX,
++    translate_transform_3d_SetOffsetYAnimation,
++    translate_transform_3d_SetOffsetY,
++    translate_transform_3d_SetOffsetZAnimation,
++    translate_transform_3d_SetOffsetZ,
++};
++
++HRESULT translate_transform_3d_create(IDCompositionTranslateTransform3D **out)
++{
++    struct translate_transform_3d *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionTranslateTransform3D_iface.lpVtbl = &translate_transform_3d_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionTranslateTransform3D_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct scale_transform_3d
++{
++    IDCompositionScaleTransform3D IDCompositionScaleTransform3D_iface;
++    LONG refcount;
++};
++
++static inline struct scale_transform_3d *impl_from_IDCompositionScaleTransform3D(IDCompositionScaleTransform3D *iface)
++{
++    return CONTAINING_RECORD(iface, struct scale_transform_3d, IDCompositionScaleTransform3D_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_QueryInterface(IDCompositionScaleTransform3D *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionScaleTransform3D))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE scale_transform_3d_AddRef(IDCompositionScaleTransform3D *iface)
++{
++    struct scale_transform_3d *object = impl_from_IDCompositionScaleTransform3D(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE scale_transform_3d_Release(IDCompositionScaleTransform3D *iface)
++{
++    struct scale_transform_3d *object = impl_from_IDCompositionScaleTransform3D(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleXAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleX(IDCompositionScaleTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleYAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleY(IDCompositionScaleTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleZAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetScaleZ(IDCompositionScaleTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterXAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterX(IDCompositionScaleTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterYAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterY(IDCompositionScaleTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterZAnimation(IDCompositionScaleTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE scale_transform_3d_SetCenterZ(IDCompositionScaleTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static const IDCompositionScaleTransform3DVtbl scale_transform_3d_vtbl =
++{
++    scale_transform_3d_QueryInterface,
++    scale_transform_3d_AddRef,
++    scale_transform_3d_Release,
++    scale_transform_3d_SetScaleXAnimation,
++    scale_transform_3d_SetScaleX,
++    scale_transform_3d_SetScaleYAnimation,
++    scale_transform_3d_SetScaleY,
++    scale_transform_3d_SetScaleZAnimation,
++    scale_transform_3d_SetScaleZ,
++    scale_transform_3d_SetCenterXAnimation,
++    scale_transform_3d_SetCenterX,
++    scale_transform_3d_SetCenterYAnimation,
++    scale_transform_3d_SetCenterY,
++    scale_transform_3d_SetCenterZAnimation,
++    scale_transform_3d_SetCenterZ,
++};
++
++HRESULT scale_transform_3d_create(IDCompositionScaleTransform3D **out)
++{
++    struct scale_transform_3d *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionScaleTransform3D_iface.lpVtbl = &scale_transform_3d_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionScaleTransform3D_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct rotate_transform_3d
++{
++    IDCompositionRotateTransform3D IDCompositionRotateTransform3D_iface;
++    LONG refcount;
++};
++
++static inline struct rotate_transform_3d *impl_from_IDCompositionRotateTransform3D(IDCompositionRotateTransform3D *iface)
++{
++    return CONTAINING_RECORD(iface, struct rotate_transform_3d, IDCompositionRotateTransform3D_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_QueryInterface(IDCompositionRotateTransform3D *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionRotateTransform3D))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE rotate_transform_3d_AddRef(IDCompositionRotateTransform3D *iface)
++{
++    struct rotate_transform_3d *object = impl_from_IDCompositionRotateTransform3D(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE rotate_transform_3d_Release(IDCompositionRotateTransform3D *iface)
++{
++    struct rotate_transform_3d *object = impl_from_IDCompositionRotateTransform3D(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAngleAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAngle(IDCompositionRotateTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisXAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisX(IDCompositionRotateTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisYAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisY(IDCompositionRotateTransform3D *iface, float scale)
++{
++    TRACE("%p, %.8e.\n", iface, scale);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisZAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetAxisZ(IDCompositionRotateTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterXAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterX(IDCompositionRotateTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterYAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterY(IDCompositionRotateTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterZAnimation(IDCompositionRotateTransform3D *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rotate_transform_3d_SetCenterZ(IDCompositionRotateTransform3D *iface, float center)
++{
++    TRACE("%p, %.8e.\n", iface, center);
++    return S_OK;
++}
++
++static const IDCompositionRotateTransform3DVtbl rotate_transform_3d_vtbl =
++{
++    rotate_transform_3d_QueryInterface,
++    rotate_transform_3d_AddRef,
++    rotate_transform_3d_Release,
++    rotate_transform_3d_SetAngleAnimation,
++    rotate_transform_3d_SetAngle,
++    rotate_transform_3d_SetAxisXAnimation,
++    rotate_transform_3d_SetAxisX,
++    rotate_transform_3d_SetAxisYAnimation,
++    rotate_transform_3d_SetAxisY,
++    rotate_transform_3d_SetAxisZAnimation,
++    rotate_transform_3d_SetAxisZ,
++    rotate_transform_3d_SetCenterXAnimation,
++    rotate_transform_3d_SetCenterX,
++    rotate_transform_3d_SetCenterYAnimation,
++    rotate_transform_3d_SetCenterY,
++    rotate_transform_3d_SetCenterZAnimation,
++    rotate_transform_3d_SetCenterZ,
++};
++
++HRESULT rotate_transform_3d_create(IDCompositionRotateTransform3D **out)
++{
++    struct rotate_transform_3d *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionRotateTransform3D_iface.lpVtbl = &rotate_transform_3d_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionRotateTransform3D_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct matrix_transform_3d
++{
++    IDCompositionMatrixTransform3D IDCompositionMatrixTransform3D_iface;
++    LONG refcount;
++};
++
++static inline struct matrix_transform_3d *impl_from_IDCompositionMatrixTransform3D(IDCompositionMatrixTransform3D *iface)
++{
++    return CONTAINING_RECORD(iface, struct matrix_transform_3d, IDCompositionMatrixTransform3D_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_3d_QueryInterface(IDCompositionMatrixTransform3D *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D)
++            || IsEqualGUID(iid, &IID_IDCompositionMatrixTransform3D))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE matrix_transform_3d_AddRef(IDCompositionMatrixTransform3D *iface)
++{
++    struct matrix_transform_3d *object = impl_from_IDCompositionMatrixTransform3D(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE matrix_transform_3d_Release(IDCompositionMatrixTransform3D *iface)
++{
++    struct matrix_transform_3d *object = impl_from_IDCompositionMatrixTransform3D(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_3d_SetMatrix(IDCompositionMatrixTransform3D *iface, const D3DMATRIX *matrix)
++{
++    TRACE("%p, %p.\n", iface, matrix);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_3d_SetMatrixElementAnimation(IDCompositionMatrixTransform3D *iface, int row, int column, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %d, %d, %p.\n", iface, row, column, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE matrix_transform_3d_SetMatrixElement(IDCompositionMatrixTransform3D *iface, int row, int column, float value)
++{
++    TRACE("%p, %d, %d, %.8e.\n", iface, row, column, value);
++    return S_OK;
++}
++
++static const IDCompositionMatrixTransform3DVtbl matrix_transform_3d_vtbl =
++{
++    matrix_transform_3d_QueryInterface,
++    matrix_transform_3d_AddRef,
++    matrix_transform_3d_Release,
++    matrix_transform_3d_SetMatrix,
++    matrix_transform_3d_SetMatrixElementAnimation,
++    matrix_transform_3d_SetMatrixElement,
++};
++
++HRESULT matrix_transform_3d_create(IDCompositionMatrixTransform3D **out)
++{
++    struct matrix_transform_3d *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionMatrixTransform3D_iface.lpVtbl = &matrix_transform_3d_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionMatrixTransform3D_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct transform_3d_group
++{
++    IDCompositionTransform3D IDCompositionTransform3D_iface;
++    LONG refcount;
++};
++
++static inline struct transform_3d_group *impl_from_IDCompositionTransform3D(IDCompositionTransform3D *iface)
++{
++    return CONTAINING_RECORD(iface, struct transform_3d_group, IDCompositionTransform3D_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE transform_3d_group_QueryInterface(IDCompositionTransform3D *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionTransform3D))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE transform_3d_group_AddRef(IDCompositionTransform3D *iface)
++{
++    struct transform_3d_group *object = impl_from_IDCompositionTransform3D(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE transform_3d_group_Release(IDCompositionTransform3D *iface)
++{
++    struct transform_3d_group *object = impl_from_IDCompositionTransform3D(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static const IDCompositionTransform3DVtbl transform_3d_group_vtbl =
++{
++    transform_3d_group_QueryInterface,
++    transform_3d_group_AddRef,
++    transform_3d_group_Release,
++};
++
++HRESULT transform_3d_group_create(IDCompositionTransform3D **out)
++{
++    struct transform_3d_group *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionTransform3D_iface.lpVtbl = &transform_3d_group_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionTransform3D_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct effect_group
++{
++    IDCompositionEffectGroup IDCompositionEffectGroup_iface;
++    LONG refcount;
++};
++
++static inline struct effect_group *impl_from_IDCompositionEffectGroup(IDCompositionEffectGroup *iface)
++{
++    return CONTAINING_RECORD(iface, struct effect_group, IDCompositionEffectGroup_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE effect_group_QueryInterface(IDCompositionEffectGroup *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionEffect)
++            || IsEqualGUID(iid, &IID_IDCompositionEffectGroup))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE effect_group_AddRef(IDCompositionEffectGroup *iface)
++{
++    struct effect_group *object = impl_from_IDCompositionEffectGroup(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE effect_group_Release(IDCompositionEffectGroup *iface)
++{
++    struct effect_group *object = impl_from_IDCompositionEffectGroup(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE effect_group_SetOpacityAnimation(IDCompositionEffectGroup *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE effect_group_SetOpacity(IDCompositionEffectGroup *iface, float opacity)
++{
++    TRACE("%p, %.8e.\n", iface, opacity);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE effect_group_SetTransform3D(IDCompositionEffectGroup *iface, IDCompositionTransform3D *transform)
++{
++    TRACE("%p, %p.\n", iface, transform);
++    return S_OK;
++}
++
++static const IDCompositionEffectGroupVtbl effect_group_vtbl =
++{
++    effect_group_QueryInterface,
++    effect_group_AddRef,
++    effect_group_Release,
++    effect_group_SetOpacityAnimation,
++    effect_group_SetOpacity,
++    effect_group_SetTransform3D,
++};
++
++HRESULT effect_group_create(IDCompositionEffectGroup **out)
++{
++    struct effect_group *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionEffectGroup_iface.lpVtbl = &effect_group_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionEffectGroup_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct rectangle_clip
++{
++    IDCompositionRectangleClip IDCompositionRectangleClip_iface;
++    LONG refcount;
++};
++
++static inline struct rectangle_clip *impl_from_IDCompositionRectangleClip(IDCompositionRectangleClip *iface)
++{
++    return CONTAINING_RECORD(iface, struct rectangle_clip, IDCompositionRectangleClip_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_QueryInterface(IDCompositionRectangleClip *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionClip)
++            || IsEqualGUID(iid, &IID_IDCompositionRectangleClip))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE rectangle_clip_AddRef(IDCompositionRectangleClip *iface)
++{
++    struct rectangle_clip *object = impl_from_IDCompositionRectangleClip(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE rectangle_clip_Release(IDCompositionRectangleClip *iface)
++{
++    struct rectangle_clip *object = impl_from_IDCompositionRectangleClip(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetLeftAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetLeft(IDCompositionRectangleClip *iface, float left)
++{
++    TRACE("%p, %.8e.\n", iface, left);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTop(IDCompositionRectangleClip *iface, float top)
++{
++    TRACE("%p, %.8e.\n", iface, top);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetRightAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetRight(IDCompositionRectangleClip *iface, float right)
++{
++    TRACE("%p, %.8e.\n", iface, right);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottom(IDCompositionRectangleClip *iface, float bottom)
++{
++    TRACE("%p, %.8e.\n", iface, bottom);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopLeftRadiusXAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopLeftRadiusX(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopLeftRadiusYAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopLeftRadiusY(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopRightRadiusXAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopRightRadiusX(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopRightRadiusYAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetTopRightRadiusY(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomLeftRadiusXAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomLeftRadiusX(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomLeftRadiusYAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomLeftRadiusY(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomRightRadiusXAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomRightRadiusX(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomRightRadiusYAnimation(IDCompositionRectangleClip *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE rectangle_clip_SetBottomRightRadiusY(IDCompositionRectangleClip *iface, float radius)
++{
++    TRACE("%p, %.8e.\n", iface, radius);
++    return S_OK;
++}
++
++static const IDCompositionRectangleClipVtbl rectangle_clip_vtbl =
++{
++    rectangle_clip_QueryInterface,
++    rectangle_clip_AddRef,
++    rectangle_clip_Release,
++    rectangle_clip_SetLeftAnimation,
++    rectangle_clip_SetLeft,
++    rectangle_clip_SetTopAnimation,
++    rectangle_clip_SetTop,
++    rectangle_clip_SetRightAnimation,
++    rectangle_clip_SetRight,
++    rectangle_clip_SetBottomAnimation,
++    rectangle_clip_SetBottom,
++    rectangle_clip_SetTopLeftRadiusXAnimation,
++    rectangle_clip_SetTopLeftRadiusX,
++    rectangle_clip_SetTopLeftRadiusYAnimation,
++    rectangle_clip_SetTopLeftRadiusY,
++    rectangle_clip_SetTopRightRadiusXAnimation,
++    rectangle_clip_SetTopRightRadiusX,
++    rectangle_clip_SetTopRightRadiusYAnimation,
++    rectangle_clip_SetTopRightRadiusY,
++    rectangle_clip_SetBottomLeftRadiusXAnimation,
++    rectangle_clip_SetBottomLeftRadiusX,
++    rectangle_clip_SetBottomLeftRadiusYAnimation,
++    rectangle_clip_SetBottomLeftRadiusY,
++    rectangle_clip_SetBottomRightRadiusXAnimation,
++    rectangle_clip_SetBottomRightRadiusX,
++    rectangle_clip_SetBottomRightRadiusYAnimation,
++    rectangle_clip_SetBottomRightRadiusY,
++};
++
++HRESULT rectangle_clip_create(IDCompositionRectangleClip **out)
++{
++    struct rectangle_clip *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionRectangleClip_iface.lpVtbl = &rectangle_clip_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionRectangleClip_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++struct animation
++{
++    IDCompositionAnimation IDCompositionAnimation_iface;
++    LONG refcount;
++};
++
++static inline struct animation *impl_from_IDCompositionAnimation(IDCompositionAnimation *iface)
++{
++    return CONTAINING_RECORD(iface, struct animation, IDCompositionAnimation_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE animation_QueryInterface(IDCompositionAnimation *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDCompositionAnimation))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE animation_AddRef(IDCompositionAnimation *iface)
++{
++    struct animation *object = impl_from_IDCompositionAnimation(iface);
++    ULONG refcount = InterlockedIncrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE animation_Release(IDCompositionAnimation *iface)
++{
++    struct animation *object = impl_from_IDCompositionAnimation(iface);
++    ULONG refcount = InterlockedDecrement(&object->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(object);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_Reset(IDCompositionAnimation *iface)
++{
++    TRACE("%p.\n", iface);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_SetAbsoluteBeginTime(IDCompositionAnimation *iface, LARGE_INTEGER time)
++{
++    TRACE("%p, %s.\n", iface, wine_dbgstr_longlong(time.QuadPart));
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_AddCubic(IDCompositionAnimation *iface, double offset, float constant_coefficient, float linear_coefficient, float quadratic_coefficient, float cubic_coefficient)
++{
++    TRACE("%p, %.16e, %.8e, %.8e, %.8e, %.8e.\n", iface, offset, constant_coefficient, linear_coefficient, quadratic_coefficient, cubic_coefficient);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_AddSinusoidal(IDCompositionAnimation *iface, double offset, float bias, float amplitude, float frequency, float phase)
++{
++    TRACE("%p, %.16e, %.8e, %.8e, %.8e, %.8e.\n", iface, offset, bias, amplitude, frequency, phase);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_AddRepeat(IDCompositionAnimation *iface, double offset, double duration)
++{
++    TRACE("%p, %.16e, %.16e.\n", iface, offset, duration);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE animation_End(IDCompositionAnimation *iface, double offset, float value)
++{
++    TRACE("%p, %.16e, %.8e.\n", iface, offset, value);
++    return S_OK;
++}
++
++static const IDCompositionAnimationVtbl animation_vtbl =
++{
++    animation_QueryInterface,
++    animation_AddRef,
++    animation_Release,
++    animation_Reset,
++    animation_SetAbsoluteBeginTime,
++    animation_AddCubic,
++    animation_AddSinusoidal,
++    animation_AddRepeat,
++    animation_End,
++};
++
++HRESULT animation_create(IDCompositionAnimation **out)
++{
++    struct animation *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionAnimation_iface.lpVtbl = &animation_vtbl;
++    object->refcount = 1;
++    *out = &object->IDCompositionAnimation_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
+diff --git a/dlls/dcomp/surface.c b/dlls/dcomp/surface.c
+new file mode 100644
+index 0000000..85b8c30
+--- /dev/null
++++ b/dlls/dcomp/surface.c
+@@ -0,0 +1,327 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++#include "dcomp_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++/* Windows 8.1 answers (probe dcompprobe.exe on a Windows 8.1 VM):
++ *   CreateSurface(0 x 0)                           E_INVALIDARG
++ *   CreateSurface(DXGI_FORMAT_R32G32B32A32_FLOAT)  E_INVALIDARG
++ *   CreateSurface(DXGI_ALPHA_MODE_STRAIGHT)        E_INVALIDARG
++ *   CreateSurface(B8G8R8A8, IGNORE or PREMULTIPLIED)  S_OK
++ *   EndDraw, SuspendDraw, ResumeDraw while not drawing
++ *                                     DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED
++ *   BeginDraw while already drawing                S_OK
++ *   BeginDraw(rectangle outside the surface)       E_INVALIDARG
++ *   BeginDraw(IDXGISurface or ID3D11Texture2D)     S_OK, a render-target texture
++ *   BeginDraw(ID3D11Device)                        E_NOINTERFACE
++ * Windows 8.1 hands out part of a larger shared texture and an offset into
++ * it.  Here each surface has its own texture of its own size, so the offset
++ * is the top left corner of the rectangle asked for. */
++
++struct surface
++{
++    IDCompositionVirtualSurface IDCompositionVirtualSurface_iface;
++    LONG refcount;
++    BOOL is_virtual;
++    BOOL drawing;
++    ID3D11Device *d3d11;
++    ID3D11Texture2D *texture;
++    UINT width, height;
++    DXGI_FORMAT format;
++    DXGI_ALPHA_MODE alpha_mode;
++};
++
++static inline struct surface *impl_from_IDCompositionVirtualSurface(IDCompositionVirtualSurface *iface)
++{
++    return CONTAINING_RECORD(iface, struct surface, IDCompositionVirtualSurface_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE surface_QueryInterface(IDCompositionVirtualSurface *iface, REFIID iid, void **out)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionSurface)
++            || (surface->is_virtual && IsEqualGUID(iid, &IID_IDCompositionVirtualSurface)))
++    {
++        IDCompositionVirtualSurface_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE surface_AddRef(IDCompositionVirtualSurface *iface)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++    ULONG refcount = InterlockedIncrement(&surface->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE surface_Release(IDCompositionVirtualSurface *iface)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++    ULONG refcount = InterlockedDecrement(&surface->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++    {
++        if (surface->texture)
++            ID3D11Texture2D_Release(surface->texture);
++        if (surface->d3d11)
++            ID3D11Device_Release(surface->d3d11);
++        free(surface);
++    }
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_BeginDraw(IDCompositionVirtualSurface *iface, const RECT *rect,
++        REFIID iid, void **object, POINT *offset)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++    RECT full = { 0, 0, surface->width, surface->height };
++    HRESULT hr;
++
++    TRACE("%p, %s, %s, %p, %p.\n", iface, wine_dbgstr_rect(rect), debugstr_guid(iid), object, offset);
++
++    if (!object || !offset)
++        return E_INVALIDARG;
++    *object = NULL;
++    if (!rect)
++        rect = &full;
++    if (rect->left < 0 || rect->top < 0 || rect->left >= rect->right || rect->top >= rect->bottom
++            || rect->right > (LONG)surface->width || rect->bottom > (LONG)surface->height)
++        return E_INVALIDARG;
++
++    if (!surface->d3d11)
++    {
++        FIXME("No Direct3D 11 device to draw with.\n");
++        return E_NOTIMPL;
++    }
++
++    if (!surface->texture)
++    {
++        D3D11_TEXTURE2D_DESC desc = {0};
++
++        desc.Width = surface->width;
++        desc.Height = surface->height;
++        desc.MipLevels = 1;
++        desc.ArraySize = 1;
++        desc.Format = surface->format;
++        desc.SampleDesc.Count = 1;
++        desc.Usage = D3D11_USAGE_DEFAULT;
++        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
++        if (FAILED(hr = ID3D11Device_CreateTexture2D(surface->d3d11, &desc, NULL, &surface->texture)))
++        {
++            WARN("Failed to create texture, hr %#lx.\n", hr);
++            return hr;
++        }
++    }
++
++    if (FAILED(hr = ID3D11Texture2D_QueryInterface(surface->texture, iid, object)))
++        return hr;
++
++    offset->x = rect->left;
++    offset->y = rect->top;
++    surface->drawing = TRUE;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_EndDraw(IDCompositionVirtualSurface *iface)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++
++    TRACE("%p.\n", iface);
++
++    if (!surface->drawing)
++        return DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
++    surface->drawing = FALSE;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_SuspendDraw(IDCompositionVirtualSurface *iface)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++
++    TRACE("%p.\n", iface);
++
++    return surface->drawing ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_ResumeDraw(IDCompositionVirtualSurface *iface)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++
++    TRACE("%p.\n", iface);
++
++    return surface->drawing ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_Scroll(IDCompositionVirtualSurface *iface, const RECT *scroll,
++        const RECT *clip, int offset_x, int offset_y)
++{
++    FIXME("%p, %s, %s, %d, %d stub!\n", iface, wine_dbgstr_rect(scroll), wine_dbgstr_rect(clip), offset_x, offset_y);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_Resize(IDCompositionVirtualSurface *iface, UINT width, UINT height)
++{
++    struct surface *surface = impl_from_IDCompositionVirtualSurface(iface);
++
++    TRACE("%p, %u, %u.\n", iface, width, height);
++
++    if (surface->texture)
++    {
++        ID3D11Texture2D_Release(surface->texture);
++        surface->texture = NULL;
++    }
++    surface->width = width;
++    surface->height = height;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE surface_Trim(IDCompositionVirtualSurface *iface, const RECT *rectangles, UINT count)
++{
++    TRACE("%p, %p, %u.\n", iface, rectangles, count);
++    return S_OK;
++}
++
++static const IDCompositionVirtualSurfaceVtbl surface_vtbl =
++{
++    surface_QueryInterface,
++    surface_AddRef,
++    surface_Release,
++    surface_BeginDraw,
++    surface_EndDraw,
++    surface_SuspendDraw,
++    surface_ResumeDraw,
++    surface_Scroll,
++    surface_Resize,
++    surface_Trim,
++};
++
++HRESULT surface_create(struct composition_device *device, UINT width, UINT height, DXGI_FORMAT format,
++        DXGI_ALPHA_MODE alpha_mode, BOOL is_virtual, IDCompositionVirtualSurface **out)
++{
++    struct surface *surface;
++
++    if (!width || !height)
++        return E_INVALIDARG;
++    /* The three formats MSDN lists for IDCompositionDevice::CreateSurface. */
++    if (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM
++            && format != DXGI_FORMAT_R16G16B16A16_FLOAT)
++        return E_INVALIDARG;
++    if (alpha_mode != DXGI_ALPHA_MODE_IGNORE && alpha_mode != DXGI_ALPHA_MODE_PREMULTIPLIED)
++        return E_INVALIDARG;
++
++    if (!(surface = calloc(1, sizeof(*surface))))
++        return E_OUTOFMEMORY;
++    surface->IDCompositionVirtualSurface_iface.lpVtbl = &surface_vtbl;
++    surface->refcount = 1;
++    surface->is_virtual = is_virtual;
++    surface->width = width;
++    surface->height = height;
++    surface->format = format;
++    surface->alpha_mode = alpha_mode;
++    if ((surface->d3d11 = device->d3d11))
++        ID3D11Device_AddRef(surface->d3d11);
++    *out = &surface->IDCompositionVirtualSurface_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++/* What CreateSurfaceFromHwnd returns: content that stands for a window.
++ * It only answers IUnknown. */
++
++struct hwnd_surface
++{
++    IUnknown IUnknown_iface;
++    LONG refcount;
++    HWND hwnd;
++};
++
++static inline struct hwnd_surface *impl_from_IUnknown(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct hwnd_surface, IUnknown_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE hwnd_surface_QueryInterface(IUnknown *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown))
++    {
++        IUnknown_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE hwnd_surface_AddRef(IUnknown *iface)
++{
++    struct hwnd_surface *surface = impl_from_IUnknown(iface);
++    ULONG refcount = InterlockedIncrement(&surface->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE hwnd_surface_Release(IUnknown *iface)
++{
++    struct hwnd_surface *surface = impl_from_IUnknown(iface);
++    ULONG refcount = InterlockedDecrement(&surface->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++        free(surface);
++    return refcount;
++}
++
++static const IUnknownVtbl hwnd_surface_vtbl =
++{
++    hwnd_surface_QueryInterface,
++    hwnd_surface_AddRef,
++    hwnd_surface_Release,
++};
++
++HRESULT hwnd_surface_create(HWND hwnd, IUnknown **out)
++{
++    struct hwnd_surface *surface;
++
++    if (!IsWindow(hwnd))
++        return E_INVALIDARG;
++    if (!(surface = calloc(1, sizeof(*surface))))
++        return E_OUTOFMEMORY;
++    surface->IUnknown_iface.lpVtbl = &hwnd_surface_vtbl;
++    surface->refcount = 1;
++    surface->hwnd = hwnd;
++    *out = &surface->IUnknown_iface;
++    TRACE("created %p for window %p.\n", *out, hwnd);
++    return S_OK;
++}
+diff --git a/dlls/dcomp/visual.c b/dlls/dcomp/visual.c
+new file mode 100644
+index 0000000..b0575f2
+--- /dev/null
++++ b/dlls/dcomp/visual.c
+@@ -0,0 +1,453 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++#include "dcomp_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++/* Visuals and targets keep their tree, so that the checks below give
++ * Windows 8.1's answers (probe dcompprobe.exe on a Windows 8.1 VM):
++ *   AddVisual(child) twice                         E_INVALIDARG the second time
++ *   AddVisual(child, FALSE, visual not a child)    E_INVALIDARG
++ *   AddVisual(a target's root visual)              E_INVALIDARG
++ *   AddVisual(the visual itself)                   S_OK, and then the visual
++ *                                                  can no longer be a root
++ *   RemoveVisual(visual not a child)               E_INVALIDARG
++ *   SetRoot(root of another target)                E_INVALIDARG
++ *   CreateTargetForHwnd(NULL or another process's window)   E_INVALIDARG
++ *   CreateTargetForHwnd(same window, same topmost) DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED
++ * Nothing is drawn: a commit does not show the tree yet. */
++
++struct target;
++
++struct visual
++{
++    IDCompositionVisual2 IDCompositionVisual2_iface;
++    LONG refcount;
++    struct visual *parent;
++    struct list entry;
++    struct list children;
++    struct target *target;
++    IUnknown *content;
++    float offset_x, offset_y;
++};
++
++struct target
++{
++    IDCompositionTarget IDCompositionTarget_iface;
++    LONG refcount;
++    HWND hwnd;
++    BOOL topmost;
++    struct visual *root;
++};
++
++static const WCHAR prop_topmost[] = L"__wine_dcomp_target_topmost";
++static const WCHAR prop_bottom[] = L"__wine_dcomp_target_bottom";
++
++static const IDCompositionVisual2Vtbl visual_vtbl;
++
++static inline struct visual *impl_from_IDCompositionVisual2(IDCompositionVisual2 *iface)
++{
++    return CONTAINING_RECORD(iface, struct visual, IDCompositionVisual2_iface);
++}
++
++static struct visual *unsafe_impl_from_IDCompositionVisual(IDCompositionVisual *iface)
++{
++    if (!iface)
++        return NULL;
++    if (iface->lpVtbl != (const IDCompositionVisualVtbl *)&visual_vtbl)
++    {
++        FIXME("Visual %p is not ours.\n", iface);
++        return NULL;
++    }
++    return impl_from_IDCompositionVisual2((IDCompositionVisual2 *)iface);
++}
++
++static void visual_unlink(struct visual *child)
++{
++    struct visual *parent = child->parent;
++
++    list_remove(&child->entry);
++    child->parent = NULL;
++    if (child != parent)
++        IDCompositionVisual2_Release(&child->IDCompositionVisual2_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE visual_QueryInterface(IDCompositionVisual2 *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionVisual)
++            || IsEqualGUID(iid, &IID_IDCompositionVisual2))
++    {
++        IDCompositionVisual2_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE visual_AddRef(IDCompositionVisual2 *iface)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++    ULONG refcount = InterlockedIncrement(&visual->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE visual_Release(IDCompositionVisual2 *iface)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++    ULONG refcount = InterlockedDecrement(&visual->refcount);
++    struct visual *child, *next;
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++    {
++        LIST_FOR_EACH_ENTRY_SAFE(child, next, &visual->children, struct visual, entry)
++            visual_unlink(child);
++        if (visual->content)
++            IUnknown_Release(visual->content);
++        free(visual);
++    }
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetOffsetX(IDCompositionVisual2 *iface, float offset_x)
++{
++    TRACE("%p, %.8e.\n", iface, offset_x);
++
++    impl_from_IDCompositionVisual2(iface)->offset_x = offset_x;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetOffsetY(IDCompositionVisual2 *iface, float offset_y)
++{
++    TRACE("%p, %.8e.\n", iface, offset_y);
++
++    impl_from_IDCompositionVisual2(iface)->offset_y = offset_y;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetContent(IDCompositionVisual2 *iface, IUnknown *content)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++
++    TRACE("%p, %p.\n", iface, content);
++
++    if (content)
++        IUnknown_AddRef(content);
++    if (visual->content)
++        IUnknown_Release(visual->content);
++    visual->content = content;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_AddVisual(IDCompositionVisual2 *iface, IDCompositionVisual *child_iface,
++        BOOL insert_above, IDCompositionVisual *reference_iface)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++    struct visual *child = unsafe_impl_from_IDCompositionVisual(child_iface);
++    struct visual *reference = unsafe_impl_from_IDCompositionVisual(reference_iface);
++
++    TRACE("%p, %p, %d, %p.\n", iface, child_iface, insert_above, reference_iface);
++
++    if (!child || child->parent || child->target)
++        return E_INVALIDARG;
++    if (reference_iface && (!reference || reference->parent != visual))
++        return E_INVALIDARG;
++
++    if (reference)
++    {
++        if (insert_above)
++            list_add_after(&reference->entry, &child->entry);
++        else
++            list_add_before(&reference->entry, &child->entry);
++    }
++    else if (insert_above)
++        list_add_tail(&visual->children, &child->entry);
++    else
++        list_add_head(&visual->children, &child->entry);
++
++    child->parent = visual;
++    /* A visual added to itself is accepted, as on Windows 8.1; it holds no
++     * reference on itself, so that it can still be freed. */
++    if (child != visual)
++        IDCompositionVisual2_AddRef(&child->IDCompositionVisual2_iface);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_RemoveVisual(IDCompositionVisual2 *iface, IDCompositionVisual *child_iface)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++    struct visual *child = unsafe_impl_from_IDCompositionVisual(child_iface);
++
++    TRACE("%p, %p.\n", iface, child_iface);
++
++    if (!child || child->parent != visual)
++        return E_INVALIDARG;
++    visual_unlink(child);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_RemoveAllVisuals(IDCompositionVisual2 *iface)
++{
++    struct visual *visual = impl_from_IDCompositionVisual2(iface);
++    struct visual *child, *next;
++
++    TRACE("%p.\n", iface);
++
++    LIST_FOR_EACH_ENTRY_SAFE(child, next, &visual->children, struct visual, entry)
++        visual_unlink(child);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetOffsetXAnimation(IDCompositionVisual2 *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetOffsetYAnimation(IDCompositionVisual2 *iface, IDCompositionAnimation *animation)
++{
++    TRACE("%p, %p.\n", iface, animation);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetTransformObject(IDCompositionVisual2 *iface, IDCompositionTransform *transform)
++{
++    TRACE("%p, %p.\n", iface, transform);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetTransform(IDCompositionVisual2 *iface, const D2D_MATRIX_3X2_F *matrix)
++{
++    TRACE("%p, %p.\n", iface, matrix);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetTransformParent(IDCompositionVisual2 *iface, IDCompositionVisual *visual)
++{
++    TRACE("%p, %p.\n", iface, visual);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetEffect(IDCompositionVisual2 *iface, IDCompositionEffect *effect)
++{
++    TRACE("%p, %p.\n", iface, effect);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetBitmapInterpolationMode(IDCompositionVisual2 *iface, enum DCOMPOSITION_BITMAP_INTERPOLATION_MODE interpolation_mode)
++{
++    TRACE("%p, %d.\n", iface, interpolation_mode);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetBorderMode(IDCompositionVisual2 *iface, enum DCOMPOSITION_BORDER_MODE border_mode)
++{
++    TRACE("%p, %d.\n", iface, border_mode);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetClipObject(IDCompositionVisual2 *iface, IDCompositionClip *clip)
++{
++    TRACE("%p, %p.\n", iface, clip);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetClip(IDCompositionVisual2 *iface, const D2D_RECT_F *rect)
++{
++    TRACE("%p, %p.\n", iface, rect);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetCompositeMode(IDCompositionVisual2 *iface, enum DCOMPOSITION_COMPOSITE_MODE composite_mode)
++{
++    TRACE("%p, %d.\n", iface, composite_mode);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetOpacityMode(IDCompositionVisual2 *iface, enum DCOMPOSITION_OPACITY_MODE opacity_mode)
++{
++    TRACE("%p, %d.\n", iface, opacity_mode);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual_SetBackFaceVisibility(IDCompositionVisual2 *iface, enum DCOMPOSITION_BACKFACE_VISIBILITY visibility)
++{
++    TRACE("%p, %d.\n", iface, visibility);
++    return S_OK;
++}
++
++static const IDCompositionVisual2Vtbl visual_vtbl =
++{
++    visual_QueryInterface,
++    visual_AddRef,
++    visual_Release,
++    visual_SetOffsetXAnimation,
++    visual_SetOffsetX,
++    visual_SetOffsetYAnimation,
++    visual_SetOffsetY,
++    visual_SetTransformObject,
++    visual_SetTransform,
++    visual_SetTransformParent,
++    visual_SetEffect,
++    visual_SetBitmapInterpolationMode,
++    visual_SetBorderMode,
++    visual_SetClipObject,
++    visual_SetClip,
++    visual_SetContent,
++    visual_AddVisual,
++    visual_RemoveVisual,
++    visual_RemoveAllVisuals,
++    visual_SetCompositeMode,
++    visual_SetOpacityMode,
++    visual_SetBackFaceVisibility,
++};
++
++HRESULT visual_create(IDCompositionVisual2 **out)
++{
++    struct visual *visual;
++
++    *out = NULL;
++    if (!(visual = calloc(1, sizeof(*visual))))
++        return E_OUTOFMEMORY;
++    visual->IDCompositionVisual2_iface.lpVtbl = &visual_vtbl;
++    visual->refcount = 1;
++    list_init(&visual->children);
++    list_init(&visual->entry);
++    *out = &visual->IDCompositionVisual2_iface;
++    TRACE("created %p.\n", *out);
++    return S_OK;
++}
++
++/* IDCompositionTarget */
++
++static inline struct target *impl_from_IDCompositionTarget(IDCompositionTarget *iface)
++{
++    return CONTAINING_RECORD(iface, struct target, IDCompositionTarget_iface);
++}
++
++static void target_set_root(struct target *target, struct visual *root)
++{
++    if (target->root)
++    {
++        target->root->target = NULL;
++        IDCompositionVisual2_Release(&target->root->IDCompositionVisual2_iface);
++    }
++    target->root = root;
++    if (root)
++    {
++        root->target = target;
++        IDCompositionVisual2_AddRef(&root->IDCompositionVisual2_iface);
++    }
++}
++
++static HRESULT STDMETHODCALLTYPE target_QueryInterface(IDCompositionTarget *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionTarget))
++    {
++        IDCompositionTarget_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE target_AddRef(IDCompositionTarget *iface)
++{
++    struct target *target = impl_from_IDCompositionTarget(iface);
++    ULONG refcount = InterlockedIncrement(&target->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE target_Release(IDCompositionTarget *iface)
++{
++    struct target *target = impl_from_IDCompositionTarget(iface);
++    ULONG refcount = InterlockedDecrement(&target->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++    if (!refcount)
++    {
++        target_set_root(target, NULL);
++        RemovePropW(target->hwnd, target->topmost ? prop_topmost : prop_bottom);
++        free(target);
++    }
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE target_SetRoot(IDCompositionTarget *iface, IDCompositionVisual *visual_iface)
++{
++    struct target *target = impl_from_IDCompositionTarget(iface);
++    struct visual *visual = unsafe_impl_from_IDCompositionVisual(visual_iface);
++
++    TRACE("%p, %p.\n", iface, visual_iface);
++
++    if (!visual_iface)
++    {
++        target_set_root(target, NULL);
++        return S_OK;
++    }
++    if (!visual || visual->parent || (visual->target && visual->target != target))
++        return E_INVALIDARG;
++    if (visual != target->root)
++        target_set_root(target, visual);
++    return S_OK;
++}
++
++static const IDCompositionTargetVtbl target_vtbl =
++{
++    target_QueryInterface,
++    target_AddRef,
++    target_Release,
++    target_SetRoot,
++};
++
++HRESULT target_create(HWND hwnd, BOOL topmost, IDCompositionTarget **out)
++{
++    const WCHAR *prop = topmost ? prop_topmost : prop_bottom;
++    struct target *target;
++    DWORD pid;
++
++    if (!hwnd || !GetWindowThreadProcessId(hwnd, &pid) || pid != GetCurrentProcessId())
++        return E_INVALIDARG;
++    if (GetPropW(hwnd, prop))
++        return DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED;
++
++    if (!(target = calloc(1, sizeof(*target))))
++        return E_OUTOFMEMORY;
++    target->IDCompositionTarget_iface.lpVtbl = &target_vtbl;
++    target->refcount = 1;
++    target->hwnd = hwnd;
++    target->topmost = !!topmost;
++    SetPropW(hwnd, prop, target);
++    *out = &target->IDCompositionTarget_iface;
++    TRACE("created %p for window %p, topmost %d.\n", *out, hwnd, topmost);
++    return S_OK;
++}

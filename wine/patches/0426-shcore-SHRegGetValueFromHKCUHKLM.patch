@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Add SHRegGetValueFromHKCUHKLM
+
+Purpose: in Windows 8.1's explorer.exe, the thread that loads DUI70.dll
+stops on "Unimplemented function shcore.dll.SHRegGetValueFromHKCUHKLM"
+(Wine log, with Windows 8.1's Bcp47Langs.dll in use).
+Signature: LSTATUS SHRegGetValueFromHKCUHKLM(PCWSTR pwszKey, PCWSTR
+pwszValue, SRRF srrfFlags, DWORD *pdwType, void *pvData, DWORD *pcbData),
+MinGW-w64 public header shlwapi.h.
+Windows behavior (probe program on real Windows 8.1, build 9600, with
+test values under Software\w4wprobe in HKCU and HKLM): the HKCU value
+wins when both exist; HKLM is used only when HKCU answers
+ERROR_FILE_NOT_FOUND (a value of the wrong type in HKCU gives
+ERROR_UNSUPPORTED_TYPE and a too small buffer ERROR_MORE_DATA, with no
+look in HKLM); SRRF_RM_NORMAL works, SRRF_RM_SAFE alone gives
+ERROR_GEN_FAILURE; SRRF_ZEROONFAILURE zeroes the buffer; the last error
+is left alone.
+Wine before: a stub in shcore.spec.
+Change: the boot mode flags are checked against a normal boot and
+removed (SRRF_RM_NORMAL has the same value as RRF_SUBKEY_WOW6464KEY),
+then RegGetValueW reads HKCU and, on ERROR_FILE_NOT_FOUND only, HKLM with
+the caller's buffer size.
+Not verified against Windows: SRRF_RM_SAFENETWORK alone (treated like
+SRRF_RM_SAFE).
+The same probe under Wine matches Windows except in two places, which
+come from Wine's RegGetValueW itself (the same probe on plain
+RegGetValueW shows them) and are not changed here: a missing value gives
+type 0 on Windows, while Wine leaves the type unset; ERROR_MORE_DATA
+reports 8 bytes for a 6-byte string on Windows, 6 on Wine.
+---
+ dlls/shcore/main.c      | 22 ++++++++++++++++++++++
+ dlls/shcore/shcore.spec |  2 +-
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index c4f5302..44849ac 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3424,3 +3424,25 @@ BOOL WINAPI IsAppCompatModeEnabled(int mode)
+     TRACE("%d\n", mode);
+     return FALSE;
+ }
++
++/*************************************************************************
++ * SHRegGetValueFromHKCUHKLM        [SHCORE.122]
++ */
++LSTATUS WINAPI SHRegGetValueFromHKCUHKLM(const WCHAR *key, const WCHAR *value, SRRF flags,
++                                         DWORD *type, void *data, DWORD *size)
++{
++    DWORD mode = flags & (SRRF_RM_NORMAL | SRRF_RM_SAFE | SRRF_RM_SAFENETWORK);
++    DWORD size_in = size ? *size : 0;
++    LSTATUS ret;
++
++    TRACE("%s, %s, %#x, %p, %p, %p\n", debugstr_w(key), debugstr_w(value), flags, type, data, size);
++
++    /* Wine always runs as a normal boot. */
++    if (mode && !(mode & SRRF_RM_NORMAL)) return ERROR_GEN_FAILURE;
++    flags &= ~mode;
++
++    ret = RegGetValueW(HKEY_CURRENT_USER, key, value, flags, type, data, size);
++    if (ret != ERROR_FILE_NOT_FOUND) return ret;
++    if (size) *size = size_in;
++    return RegGetValueW(HKEY_LOCAL_MACHINE, key, value, flags, type, data, size);
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index 24dba0a..3f34987 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -113,7 +113,7 @@
+ 117 stub -noname CreateRandomAccessStreamOnPlaceholderFile
+ 120 stub -noname SHRegGetCLSIDKey
+ 121 stdcall -noname SHRegSetValue(long wstr wstr long long ptr long)
+-122 stub SHRegGetValueFromHKCUHKLM
++122 stdcall SHRegGetValueFromHKCUHKLM(wstr wstr long ptr ptr ptr)
+ 123 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long)
+ 124 stub -noname SHGetValueGoodBootA
+ 125 stdcall -noname SHGetValueGoodBootW(long wstr wstr ptr ptr ptr)

@@ -1,0 +1,135 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] bcp47langs: Add GetUserLanguagesForUser and SqmLanguageProfileData
+
+Purpose: with Wine's own bcp47langs, Windows 8.1's explorer.exe stops on
+"Unimplemented function bcp47langs.dll.GetUserLanguagesForUser" (Wine
+log). Logging stubs for all twelve bcp47langs functions that the 8.1
+files import (import tables, winedump) showed that only these two are
+called before explorer reaches CreateWindowInBand, the same point it
+reaches with Windows 8.1's own Bcp47Langs.dll:
+  SqmLanguageProfileData(2, 0x9d9e43a4, 0x23, 0x1b3)
+  GetUserLanguagesForUser(<the user's SID>, 0, <stack address>, 3)
+Windows behavior (probe program on real Windows 8.1, build 9600, English
+(United States) only, same values):
+  SqmLanguageProfileData returns S_OK and leaves the last error alone.
+  GetUserLanguagesForUser(sid, 0, &out, 3): S_OK, out is an HSTRING of 6
+  characters, "en-US" and a NUL; with 1 as the second value: 5
+  characters, "en-US"; the fourth value made no difference; a NULL SID
+  gives E_INVALIDARG, last error 87, out untouched.
+Wine before: GetUserLanguagesForUser a stub, SqmLanguageProfileData
+missing from bcp47langs.spec.
+Change: GetUserLanguagesForUser builds the HSTRING from
+GetUserPreferredUILanguages(MUI_LANGUAGE_NAME): with delimiter 0 every
+name keeps its NUL, otherwise the names are joined by the delimiter.
+SqmLanguageProfileData returns S_OK.
+Not verified against Windows (chosen here): the second value being a
+delimiter character (only 0 and 1 were tried), the result with more than
+one language, the SID of another user, three arguments for
+GetUserLanguagesForUser and four 32-bit ones for SqmLanguageProfileData
+(this matters for 32-bit callers only).
+The same probe under Wine gives the same results, except that Windows
+set the last error to 0 after a successful GetUserLanguagesForUser and
+Wine leaves it alone.
+---
+ dlls/bcp47langs/Makefile.in     |  1 +
+ dlls/bcp47langs/bcp47langs.spec |  3 +-
+ dlls/bcp47langs/main.c          | 54 +++++++++++++++++++++++++++++++++
+ 3 files changed, 57 insertions(+), 1 deletion(-)
+diff --git a/dlls/bcp47langs/Makefile.in b/dlls/bcp47langs/Makefile.in
+index ee01342..dfe1091 100644
+--- a/dlls/bcp47langs/Makefile.in
++++ b/dlls/bcp47langs/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = bcp47langs.dll
+ IMPORTLIB = bcp47langs
++IMPORTS   = combase
+ 
+ SOURCES = \
+ 	main.c
+diff --git a/dlls/bcp47langs/bcp47langs.spec b/dlls/bcp47langs/bcp47langs.spec
+index 1904021..007aceb 100644
+--- a/dlls/bcp47langs/bcp47langs.spec
++++ b/dlls/bcp47langs/bcp47langs.spec
+@@ -50,7 +50,7 @@
+ @ stub GetUserLanguageInputMethodsForUser
+ @ stdcall GetUserLanguages(long ptr)
+ @ stub GetUserLanguagesForAllUsers
+-@ stub GetUserLanguagesForUser
++@ stdcall GetUserLanguagesForUser(ptr long ptr)
+ @ stub GetUserLocaleFromLanguageProfileOptOut
+ @ stub IsTransientLcid
+ @ stub LanguageListAsMuiForm
+@@ -69,3 +69,4 @@
+ @ stub SetUserLanguagesInternal
+ @ stub SetUserLanguagesInternalCore
+ @ stub SetUserLocaleFromLanguageProfileOptOut
++@ stdcall SqmLanguageProfileData(long long long long)
+diff --git a/dlls/bcp47langs/main.c b/dlls/bcp47langs/main.c
+index ab0a0b5..b658b10 100644
+--- a/dlls/bcp47langs/main.c
++++ b/dlls/bcp47langs/main.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdlib.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -62,3 +63,56 @@ HRESULT WINAPI GetUserLanguages(WCHAR delim, HSTRING *langs)
+     FIXME("%lc, %p\n", delim, langs);
+     return S_OK;
+ }
++
++/***********************************************************************
++ *      GetUserLanguagesForUser (BCP47LANGS.@)
++ *
++ * Undocumented. Returns the user's languages in an HSTRING. With delimiter
++ * 0 every name is followed by a NUL ("en-US\0"); otherwise the names are
++ * joined by the delimiter ("en-US"). Wine has one user, so only a missing
++ * user is checked.
++ */
++HRESULT WINAPI GetUserLanguagesForUser(PSID user, WCHAR delimiter, HSTRING *languages)
++{
++    ULONG count, len = 0;
++    WCHAR *list, *p;
++    HRESULT hr;
++
++    TRACE("%p, %#x, %p\n", user, delimiter, languages);
++
++    if (!user || !languages)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return E_INVALIDARG;
++    }
++    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, NULL, &len) || len < 2)
++        return HRESULT_FROM_WIN32(GetLastError());
++    if (!(list = malloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, list, &len))
++    {
++        hr = HRESULT_FROM_WIN32(GetLastError());
++        free(list);
++        return hr;
++    }
++    len--;  /* drop the list's final NUL: "en-US\0fr-FR\0" */
++    if (delimiter)
++    {
++        len--;  /* "en-US\0fr-FR", then the NULs become the delimiter */
++        for (p = list; p < list + len; p++) if (!*p) *p = delimiter;
++    }
++    hr = WindowsCreateString(list, len, languages);
++    free(list);
++    return hr;
++}
++
++/***********************************************************************
++ *      SqmLanguageProfileData (BCP47LANGS.@)
++ *
++ * Undocumented; reports language data to Windows' usage statistics (SQM).
++ * Wine keeps no such statistics.
++ */
++HRESULT WINAPI SqmLanguageProfileData(DWORD arg1, DWORD arg2, DWORD arg3, DWORD arg4)
++{
++    TRACE("%#lx, %#lx, %#lx, %#lx\n", arg1, arg2, arg3, arg4);
++    return S_OK;
++}

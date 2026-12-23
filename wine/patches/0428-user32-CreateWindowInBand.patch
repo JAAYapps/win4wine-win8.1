@@ -1,0 +1,123 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Add CreateWindowInBand and GetWindowBand
+
+Purpose: Windows 8.1's explorer.exe stops on its main thread on
+"Unimplemented function USER32.dll.CreateWindowInBand" (Wine log); Wine
+does not export it, nor GetWindowBand. explorer.exe, twinapi.dll and
+shell32.dll import CreateWindowInBand; explorer.exe and shell32.dll
+import GetWindowBand (import tables, winedump).
+What the caller passes (logging version in Wine's user32 that passed the
+call on to CreateWindowExW): explorer's main thread calls it once with
+CreateWindowExW's twelve arguments (WS_EX_TOPMOST, a registered class
+atom, no name, WS_POPUP, 0,0,0,0, no parent, no menu, explorer's
+instance, a pointer) and 14 as a thirteenth; the window is created and
+explorer goes on.
+Windows behavior (probe program on real Windows 8.1, build 9600, an
+ordinary program):
+  CreateWindowInBand with band 0 or 1 creates the window, and
+  GetWindowBand then reports 1; bands 2 to 14 and 16 fail with
+  ERROR_ACCESS_DENIED; 15 and 17 to 20 fail with ERROR_INVALID_PARAMETER.
+  GetWindowBand(HWND, DWORD *) gives TRUE and 1 for a CreateWindowExW
+  window and for the desktop window; for NULL it gives FALSE and
+  ERROR_INVALID_WINDOW_HANDLE, and leaves the DWORD alone.
+Wine before: both commented out in user32.spec.
+Change: CreateWindowInBand rejects band 15 and bands above 16 with
+ERROR_INVALID_PARAMETER, creates the window with CreateWindowExW and keeps
+a band above 1 in a window property; GetWindowBand reports it, or 1.
+Wine has no bands: the band does not change the z-order.
+Not verified against Windows (chosen here): every program may use bands
+2 to 14 and 16 (on Windows only privileged programs, such as explorer,
+may; which ones could not be tested); the band is kept in a window
+property, which programs listing a window's properties can see.
+The same probe under Wine matches Windows for every band that an
+ordinary program may use, and for GetWindowBand; the last error after a
+successful CreateWindowInBand is 203 on Wine (from CreateWindowExW
+itself) and unchanged on Windows.
+---
+ dlls/user32/user32.spec |  4 ++--
+ dlls/user32/win.c       | 51 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 53 insertions(+), 2 deletions(-)
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index e8de52c..699ae28 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -340,7 +340,7 @@
+ # @ stub CreateSystemThreads
+ @ stdcall CreateWindowExA(long str str long long long long long long long long ptr)
+ @ stdcall CreateWindowExW(long wstr wstr long long long long long long long long ptr)
+-# @ stub CreateWindowInBand
++@ stdcall CreateWindowInBand(long wstr wstr long long long long long long long long ptr long)
+ # @ stub CreateWindowInBandEx
+ # @ stub CreateWindowIndirect
+ @ stdcall CreateWindowStationA(str long long ptr)
+@@ -697,7 +697,7 @@
+ @ stdcall GetUserObjectSecurity(long ptr ptr long ptr)
+ # @ stub GetWinStationInfo
+ @ stdcall GetWindow(long long)
+-# @ stub GetWindowBand
++@ stdcall GetWindowBand(long ptr)
+ # @ stub GetWindowCompositionAttribute
+ # @ stub GetWindowCompositionInfo
+ @ stdcall GetWindowContextHelpId(long) NtUserGetWindowContextHelpId
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index bd04574..cd7e658 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -517,6 +517,57 @@ HWND WINAPI DECLSPEC_HOTPATCH CreateWindowExW( DWORD exStyle, LPCWSTR className,
+     return wow_handlers.create_window( &cs, className, instance, TRUE );
+ }
+ 
++/* Wine has no window bands: the band is only stored, so GetWindowBand can
++ * report it. Bands 0 and 1 are the default band. */
++static const WCHAR window_band_prop[] = L"__wine_window_band";
++
++/***********************************************************************
++ *		CreateWindowInBand (USER32.@)
++ *
++ * Undocumented. CreateWindowExW with a z-order band. Windows 8.1 gives
++ * bands 2 to 14 and 16 only to privileged programs (ERROR_ACCESS_DENIED
++ * for others); Wine gives them to every program.
++ */
++HWND WINAPI CreateWindowInBand( DWORD exstyle, LPCWSTR class, LPCWSTR name, DWORD style, INT x, INT y,
++                                INT width, INT height, HWND parent, HMENU menu, HINSTANCE instance,
++                                LPVOID data, DWORD band )
++{
++    HWND hwnd;
++
++    TRACE( "band %lu\n", band );
++
++    if (band == 15 || band > 16)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return 0;
++    }
++    hwnd = CreateWindowExW( exstyle, class, name, style, x, y, width, height, parent, menu, instance, data );
++    if (hwnd && band > 1) SetPropW( hwnd, window_band_prop, ULongToHandle( band ) );
++    return hwnd;
++}
++
++/***********************************************************************
++ *		GetWindowBand (USER32.@)
++ *
++ * Undocumented.
++ */
++BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
++{
++    DWORD err = GetLastError();
++
++    TRACE( "%p, %p\n", hwnd, band );
++
++    if (!IsWindow( hwnd ))
++    {
++        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++    *band = HandleToULong( GetPropW( hwnd, window_band_prop ) );
++    if (!*band) *band = 1;
++    SetLastError( err );  /* GetPropW sets it; Windows leaves it alone */
++    return TRUE;
++}
++
+ 
+ /***********************************************************************
+  *		CloseWindow (USER32.@)

@@ -1,0 +1,119 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Add the global counters (ordinals 130 to 132)
+
+Purpose: Windows 8.1's explorer.exe stops on its first start-up thread,
+right after SHWindowsPolicy: "Unimplemented function
+shcore.dll.SHGlobalCounterGetValue" (Wine log). explorer.exe, shell32.dll
+and twinapi.dll import SHCORE ordinals 130 to 132 (import tables,
+winedump); Windows 8.1 exports them by ordinal only.
+Signatures: long SHGlobalCounterGetValue/Increment/Decrement(const
+SHGLOBALCOUNTER id), and the SHGLOBALCOUNTER list with 58 values for
+Windows 8.1, from the MinGW-w64 public header shlwapi.h. The ordinal to
+name mapping is Wine's shcore.spec.
+Windows behavior (probe program on real Windows 8.1, build 9600, calling
+ordinals 130 to 132): all 58 counters read 0 at the start; Increment and
+Decrement return the new value; the value goes below 0; a value set by
+one process is seen by the next process, after the first has exited;
+GetValue of counter -1 returns 0; the last error is left alone.
+Wine before: stubs in shcore.spec (Wine's shlwapi has older functions of
+the same names that take a semaphore handle; those are not changed).
+Change: the 58 counters live in one named shared memory section, so all
+processes of the session share them; Increment and Decrement are atomic.
+Not verified against Windows (chosen here): ids outside 0 to 57 return 0
+and change nothing (Windows returned 1 for ids 58 and 1000 and 0 for -1);
+in Wine the counters start again from 0 when no process has the section
+open, while on Windows they outlived the probe processes.
+SHGlobalCounterSetValue (ordinal 133) is left a stub: no signature known.
+---
+ dlls/shcore/main.c      | 64 +++++++++++++++++++++++++++++++++++++++++
+ dlls/shcore/shcore.spec |  6 ++--
+ 2 files changed, 67 insertions(+), 3 deletions(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index 4615668..fc5bd20 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3347,3 +3347,67 @@ BOOL WINAPI SHWindowsPolicy(REFGUID policy)
+     TRACE("%s\n", debugstr_guid(policy));
+     return FALSE;
+ }
++
++/* Counters 0 to GLOBALCOUNTER_MAXIMUMVALUE - 1 of Windows 8.1, shared by
++ * every process of the session. */
++#define GLOBAL_COUNTER_COUNT 58
++
++static LONG *global_counters;
++
++static LONG *get_global_counters(void)
++{
++    HANDLE mapping;
++    LONG *view;
++
++    if (global_counters) return global_counters;
++    if (!(mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
++                                       GLOBAL_COUNTER_COUNT * sizeof(LONG), L"__wine_shcore_global_counters")))
++        return NULL;
++    view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
++    CloseHandle(mapping);
++    if (!view) return NULL;
++    if (InterlockedCompareExchangePointer((void **)&global_counters, view, NULL))
++        UnmapViewOfFile(view);
++    return global_counters;
++}
++
++static LONG *global_counter(int id)
++{
++    LONG *counters;
++
++    if (id < 0 || id >= GLOBAL_COUNTER_COUNT || !(counters = get_global_counters())) return NULL;
++    return &counters[id];
++}
++
++/*************************************************************************
++ * SHGlobalCounterGetValue        [SHCORE.130]
++ */
++LONG WINAPI SHGlobalCounterGetValue(int id)
++{
++    LONG *counter = global_counter(id);
++
++    TRACE("%d\n", id);
++    return counter ? ReadNoFence(counter) : 0;
++}
++
++/*************************************************************************
++ * SHGlobalCounterIncrement        [SHCORE.131]
++ */
++LONG WINAPI SHGlobalCounterIncrement(int id)
++{
++    LONG *counter = global_counter(id);
++
++    TRACE("%d\n", id);
++    return counter ? InterlockedIncrement(counter) : 0;
++}
++
++/*************************************************************************
++ * SHGlobalCounterDecrement        [SHCORE.132]
++ */
++LONG WINAPI SHGlobalCounterDecrement(int id)
++{
++    LONG *counter = global_counter(id);
++
++    TRACE("%d\n", id);
++    return counter ? InterlockedDecrement(counter) : 0;
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index 9649a2c..fdf2af2 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -119,9 +119,9 @@
+ 125 stdcall -noname SHGetValueGoodBootW(long wstr wstr ptr ptr ptr)
+ 126 stdcall -noname SHLoadRegUIStringW(ptr wstr ptr long)
+ 127 stub -noname QuerySourceCreateFromKeyEx
+-130 stub -noname SHGlobalCounterGetValue
+-131 stub -noname SHGlobalCounterIncrement
+-132 stub -noname SHGlobalCounterDecrement
++130 stdcall -noname SHGlobalCounterGetValue(long)
++131 stdcall -noname SHGlobalCounterIncrement(long)
++132 stdcall -noname SHGlobalCounterDecrement(long)
+ 133 stub -noname SHGlobalCounterSetValue
+ 140 stdcall -noname IUnknown_ProfferService(ptr ptr ptr ptr)
+ 141 stub -noname IUnknown_RemoveBackReferences

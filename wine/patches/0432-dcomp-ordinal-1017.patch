@@ -1,0 +1,37 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: Ordinal 1017 is DCompositionCreateDevice2
+
+Purpose: Windows 8.1's explorer.exe imports dcomp.dll ordinal 1017 by
+number (import table, winedump) and calls it while creating its taskbar
+window; in Wine that reached "unimplemented function dcomp.dll.1017".
+Windows behavior: Windows 8.1's dcomp.dll exports
+DCompositionCreateDevice2 as ordinal 1017 (export table, winedump,
+version 6.3.9600.16384).
+Wine before: dcomp.spec has "1017 stub" and gives
+DCompositionCreateDevice2 a number of its own.
+Change: DCompositionCreateDevice2 is ordinal 1017.
+Not verified (chosen here): what ordinal 1017 is in later Windows
+versions; a program built for one of them that imports 1017 by number
+now reaches DCompositionCreateDevice2. DCompositionCreateDevice2 itself
+is unchanged (it still returns E_NOTIMPL).
+---
+ dlls/dcomp/dcomp.spec | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+diff --git a/dlls/dcomp/dcomp.spec b/dlls/dcomp/dcomp.spec
+index 2120ce8..7364319 100644
+--- a/dlls/dcomp/dcomp.spec
++++ b/dlls/dcomp/dcomp.spec
+@@ -1,4 +1,4 @@
+-1017 stub @
++1017 stdcall DCompositionCreateDevice2(ptr ptr ptr)
+ 1019 stub @
+ 1028 stub @
+ 1031 stub @
+@@ -13,7 +13,6 @@
+ @ stub CreateEffectDescription
+ @ stub DCompositionAttachMouseDragToHwnd
+ @ stub DCompositionAttachMouseWheelToHwnd
+-@ stdcall DCompositionCreateDevice2(ptr ptr ptr)
+ @ stdcall DCompositionCreateDevice3(ptr ptr ptr)
+ @ stdcall DCompositionCreateDevice(ptr ptr ptr)
+ @ stub DCompositionCreateSurfaceHandle

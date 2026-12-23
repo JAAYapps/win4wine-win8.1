@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Add IsAppCompatModeEnabled (ordinal 192)
+
+Purpose: in Windows 8.1's explorer.exe, the thread that loads DUI70.dll
+stops on "Unimplemented function shcore.dll.IsAppCompatModeEnabled"
+(Wine log).
+What the caller passes (logging stub in Wine's shcore): one call with 6
+in the first argument register; the others held 0, 0 and a stack
+address.
+Windows behavior (probe program on real Windows 8.1, build 9600, calling
+SHCORE ordinal 192 with 0 to 40 in the first argument and 0 in the
+others): 0 for every value from 0 to 27; for 28 to 40 the results look
+like halves of memory addresses (1881979648, 32761, ...), so the number
+probably indexes a table of 28 entries. The last error changed only for
+0.
+Wine before: a stub in shcore.spec.
+Change: IsAppCompatModeEnabled takes one number and returns FALSE.
+Not verified against Windows (chosen here): one argument (the others
+were not needed by the probe), the return type, values outside 0 to 27,
+and whether any process gets a nonzero answer.
+---
+ dlls/shcore/main.c      | 13 +++++++++++++
+ dlls/shcore/shcore.spec |  2 +-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index fc5bd20..c4f5302 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3411,3 +3411,16 @@ LONG WINAPI SHGlobalCounterDecrement(int id)
+     TRACE("%d\n", id);
+     return counter ? InterlockedDecrement(counter) : 0;
+ }
++
++/*************************************************************************
++ * IsAppCompatModeEnabled        [SHCORE.192]
++ *
++ * Undocumented. Asks whether a compatibility mode, given by a number, is
++ * on. Windows 8.1 answers 0 for 0 to 27 in an ordinary process; Wine has
++ * none of these modes.
++ */
++BOOL WINAPI IsAppCompatModeEnabled(int mode)
++{
++    TRACE("%d\n", mode);
++    return FALSE;
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index fdf2af2..24dba0a 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -153,7 +153,7 @@
+ 189 stub -noname SHCreateOplockProvider
+ 190 stdcall -noname SHWindowsPolicy(ptr)
+ 191 stub -noname SHWindowsPolicyGetValue
+-192 stub -noname IsAppCompatModeEnabled
++192 stdcall -noname IsAppCompatModeEnabled(long)
+ 193 stdcall -noname SHGetObjectCompatFlags(ptr ptr)
+ 200 stub -noname GUIDFromStringW
+ 220 stub -noname GetPhysicalDpiForDevice

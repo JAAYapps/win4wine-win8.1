@@ -1,0 +1,200 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] windows.storage: Use shell32's Worker functions when it has them
+
+Purpose: Windows 8.1's explorer.exe, run with Windows 8.1's shell32.dll,
+crashed on its desktop thread with a stack overflow (c00000fd): the relay
+log (run 44) shows windows.storage.SHGetFolderLocation(0, 0x4000, ...)
+called again and again until the stack ran out.
+Windows behavior: Windows 8.1's shell32.dll imports 14 functions from
+api-ms-win-shell-shellfolders-l1-1-0 and exports each of them plus a
+"<name>Worker" (its import and export tables, as winedump lists them).
+On Windows 8.1 that api set leads to KernelBase.dll (probes/apiset on a
+Windows 8.1 VM: LoadLibrary and GetProcAddress put all 14 inside
+KERNELBASE.dll), and KernelBase.dll imports the 14 "<name>Worker"
+functions (its import table).
+Wine before: Wine's apiset schema sends that api set to
+windows.storage.dll, which exports 10 of the 14 as imports of shell32.
+With Windows 8.1's shell32 that goes shell32 -> windows.storage ->
+shell32 -> ... forever. Patches 0400, 0404 and 0405 gave windows.storage
+its own SHCreateDirectoryExW, SHGetSpecialFolderPathW and
+SHGetKnownFolderPath for the same reason.
+Change: windows.storage implements the other 10 (SHGetFolderLocation,
+PathIsExe, SHGetFolderPathW, SHGetFolderPathAndSubDirW,
+SHGetFolderPathA, PathCleanupSpec, SHGetDesktopFolder,
+SHGetInstanceExplorer, SHGetSpecialFolderPathA, SHGetFileInfoW) by
+calling shell32's "<name>Worker" when shell32 exports one, and shell32's
+"<name>" otherwise (Wine's own shell32 has no Workers).
+Evidence: with this patch explorer's desktop thread calls
+SHGetFolderLocation once and goes on (run 47); it stops later at
+shcore.GUIDFromStringW, a stub. Test program probes/apiset/sfcall.exe
+under Wine with Windows 8.1's shell32 reaches windows.storage's
+SHGetFolderLocation and gets past it.
+Not verified (chosen here): a shell32 of another Windows version that
+imports these from the api set but has no Workers would still loop.
+SHSetKnownFolderPath, the 14th, is still not exported by
+windows.storage.
+---
+ dlls/windows.storage/shellfolders.c | 147 ++++++++++++++++++++++++++++
+ 1 file changed, 147 insertions(+)
+diff --git a/dlls/windows.storage/shellfolders.c b/dlls/windows.storage/shellfolders.c
+index adf9f9c..6aa08c3 100644
+--- a/dlls/windows.storage/shellfolders.c
++++ b/dlls/windows.storage/shellfolders.c
+@@ -26,6 +26,7 @@
+ #include "knownfolders.h"
+ #define WINSHELLAPI
+ #include "shlobj.h"
++#include "shellapi.h"
+ 
+ #include "wine/debug.h"
+ 
+@@ -524,3 +525,149 @@ HRESULT WINAPI SHGetKnownFolderPath( REFKNOWNFOLDERID id, DWORD flags, HANDLE to
+     lstrcpyW( *ret_path, path );
+     return hr;
+ }
++
++/* The other api-ms-win-shell-shellfolders functions windows.storage hands
++ * to shell32. Windows 8.1's shell32.dll sends them here itself (it imports
++ * them from api-ms-win-shell-shellfolders-l1-1-0), so calling its export
++ * of the same name would come straight back. It exports a "<name>Worker"
++ * for each of them (export table); on Windows 8.1 KernelBase.dll, where the
++ * api set leads there, calls those (import table). So the Worker is used
++ * when shell32 has one, and Wine's own shell32, which has none, is called
++ * by the plain name. */
++
++static FARPROC shell32_proc( const char *worker, const char *name )
++{
++    HMODULE shell32 = GetModuleHandleW( L"shell32.dll" );
++    FARPROC proc;
++
++    if (!shell32) shell32 = LoadLibraryW( L"shell32.dll" );
++    if ((proc = GetProcAddress( shell32, worker ))) return proc;
++    if (!(proc = GetProcAddress( shell32, name ))) ERR( "shell32 has neither %s nor %s\n", worker, name );
++    return proc;
++}
++
++#define SHELL32_PROC(name, type) \
++    static type p##name; \
++    if (!p##name) p##name = (type)shell32_proc( #name "Worker", #name )
++
++typedef HRESULT (WINAPI *SHGetFolderLocation_func)( HWND, int, HANDLE, DWORD, LPITEMIDLIST * );
++typedef BOOL (WINAPI *PathIsExe_func)( const WCHAR * );
++typedef HRESULT (WINAPI *SHGetFolderPathW_func)( HWND, int, HANDLE, DWORD, WCHAR * );
++typedef HRESULT (WINAPI *SHGetFolderPathAndSubDirW_func)( HWND, int, HANDLE, DWORD, const WCHAR *, WCHAR * );
++typedef HRESULT (WINAPI *SHGetFolderPathA_func)( HWND, int, HANDLE, DWORD, char * );
++typedef int (WINAPI *PathCleanupSpec_func)( const WCHAR *, WCHAR * );
++typedef HRESULT (WINAPI *SHGetDesktopFolder_func)( IShellFolder ** );
++typedef HRESULT (WINAPI *SHGetInstanceExplorer_func)( IUnknown ** );
++typedef BOOL (WINAPI *SHGetSpecialFolderPathA_func)( HWND, char *, int, BOOL );
++typedef DWORD_PTR (WINAPI *SHGetFileInfoW_func)( const WCHAR *, DWORD, SHFILEINFOW *, UINT, UINT );
++
++/*************************************************************************
++ * SHGetFolderLocation      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetFolderLocation( HWND hwnd, int folder, HANDLE token, DWORD reserved, LPITEMIDLIST *pidl )
++{
++    SHELL32_PROC( SHGetFolderLocation, SHGetFolderLocation_func );
++    TRACE( "(%p, %#x, %p, %#lx, %p)\n", hwnd, folder, token, reserved, pidl );
++    if (!pSHGetFolderLocation) return E_NOTIMPL;
++    return pSHGetFolderLocation( hwnd, folder, token, reserved, pidl );
++}
++
++/*************************************************************************
++ * PathIsExe      (windows.storage.@)
++ */
++BOOL WINAPI PathIsExe( const WCHAR *path )
++{
++    SHELL32_PROC( PathIsExe, PathIsExe_func );
++    TRACE( "(%s)\n", debugstr_w( path ) );
++    if (!pPathIsExe) return FALSE;
++    return pPathIsExe( path );
++}
++
++/*************************************************************************
++ * SHGetFolderPathW      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetFolderPathW( HWND hwnd, int folder, HANDLE token, DWORD flags, WCHAR *path )
++{
++    SHELL32_PROC( SHGetFolderPathW, SHGetFolderPathW_func );
++    TRACE( "(%p, %#x, %p, %#lx, %p)\n", hwnd, folder, token, flags, path );
++    if (!pSHGetFolderPathW) return E_NOTIMPL;
++    return pSHGetFolderPathW( hwnd, folder, token, flags, path );
++}
++
++/*************************************************************************
++ * SHGetFolderPathAndSubDirW      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetFolderPathAndSubDirW( HWND hwnd, int folder, HANDLE token, DWORD flags,
++                                          const WCHAR *subdir, WCHAR *path )
++{
++    SHELL32_PROC( SHGetFolderPathAndSubDirW, SHGetFolderPathAndSubDirW_func );
++    TRACE( "(%p, %#x, %p, %#lx, %s, %p)\n", hwnd, folder, token, flags, debugstr_w( subdir ), path );
++    if (!pSHGetFolderPathAndSubDirW) return E_NOTIMPL;
++    return pSHGetFolderPathAndSubDirW( hwnd, folder, token, flags, subdir, path );
++}
++
++/*************************************************************************
++ * SHGetFolderPathA      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetFolderPathA( HWND hwnd, int folder, HANDLE token, DWORD flags, char *path )
++{
++    SHELL32_PROC( SHGetFolderPathA, SHGetFolderPathA_func );
++    TRACE( "(%p, %#x, %p, %#lx, %p)\n", hwnd, folder, token, flags, path );
++    if (!pSHGetFolderPathA) return E_NOTIMPL;
++    return pSHGetFolderPathA( hwnd, folder, token, flags, path );
++}
++
++/*************************************************************************
++ * PathCleanupSpec      (windows.storage.@)
++ */
++int WINAPI PathCleanupSpec( const WCHAR *dir, WCHAR *spec )
++{
++    SHELL32_PROC( PathCleanupSpec, PathCleanupSpec_func );
++    TRACE( "(%s, %s)\n", debugstr_w( dir ), debugstr_w( spec ) );
++    if (!pPathCleanupSpec) return 0;
++    return pPathCleanupSpec( dir, spec );
++}
++
++/*************************************************************************
++ * SHGetDesktopFolder      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetDesktopFolder( IShellFolder **folder )
++{
++    SHELL32_PROC( SHGetDesktopFolder, SHGetDesktopFolder_func );
++    TRACE( "(%p)\n", folder );
++    if (!pSHGetDesktopFolder) return E_NOTIMPL;
++    return pSHGetDesktopFolder( folder );
++}
++
++/*************************************************************************
++ * SHGetInstanceExplorer      (windows.storage.@)
++ */
++HRESULT WINAPI SHGetInstanceExplorer( IUnknown **explorer )
++{
++    SHELL32_PROC( SHGetInstanceExplorer, SHGetInstanceExplorer_func );
++    TRACE( "(%p)\n", explorer );
++    if (!pSHGetInstanceExplorer) return E_NOTIMPL;
++    return pSHGetInstanceExplorer( explorer );
++}
++
++/*************************************************************************
++ * SHGetSpecialFolderPathA      (windows.storage.@)
++ */
++BOOL WINAPI SHGetSpecialFolderPathA( HWND hwnd, char *path, int folder, BOOL create )
++{
++    SHELL32_PROC( SHGetSpecialFolderPathA, SHGetSpecialFolderPathA_func );
++    TRACE( "(%p, %p, %#x, %d)\n", hwnd, path, folder, create );
++    if (!pSHGetSpecialFolderPathA) return FALSE;
++    return pSHGetSpecialFolderPathA( hwnd, path, folder, create );
++}
++
++/*************************************************************************
++ * SHGetFileInfoW      (windows.storage.@)
++ */
++DWORD_PTR WINAPI SHGetFileInfoW( const WCHAR *path, DWORD attributes, SHFILEINFOW *info, UINT size, UINT flags )
++{
++    SHELL32_PROC( SHGetFileInfoW, SHGetFileInfoW_func );
++    TRACE( "(%s, %#lx, %p, %u, %#x)\n", debugstr_w( path ), attributes, info, size, flags );
++    if (!pSHGetFileInfoW) return 0;
++    return pSHGetFileInfoW( path, attributes, info, size, flags );
++}

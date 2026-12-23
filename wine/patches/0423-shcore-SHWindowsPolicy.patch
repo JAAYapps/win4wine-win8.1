@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Add SHWindowsPolicy (ordinal 190)
+
+Purpose: Windows 8.1's explorer.exe stops on its first start-up thread,
+right after GetOsSafeBootMode: "Unimplemented function
+shcore.dll.SHWindowsPolicy" (Wine log). SettingSyncPolicy.dll,
+explorer.exe and shell32.dll all import SHCORE ordinal 190 (import
+tables, winedump).
+What the caller passes (logging stub in Wine's shcore): one call, first
+argument a pointer into SettingSyncPolicy.dll holding the GUID
+{acf4112d-cb49-41ca-acf7-d428519ffb34}; the other argument registers
+held 0, 2, 0.
+Windows behavior (probe program on real Windows 8.1, build 9600, calling
+ordinal 190 with the same four values): returns 0 for that GUID and for
+a made-up GUID, and leaves the last error alone. The GUID is not in the
+8.1 registry (reg query HKLM\SOFTWARE and HKCU).
+Wine before: a stub in shcore.spec.
+Change: SHWindowsPolicy takes a GUID pointer and returns FALSE.
+Not verified against Windows (chosen here): the number of arguments
+(one is used; only the first held a pointer), the return type, and
+whether any policy GUID makes Windows return nonzero.
+---
+ dlls/shcore/main.c      | 12 ++++++++++++
+ dlls/shcore/shcore.spec |  2 +-
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index d62ed19..4615668 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3335,3 +3335,15 @@ DWORD WINAPI SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)
+ 
+     return ret;
+ }
++
++/*************************************************************************
++ * SHWindowsPolicy        [SHCORE.190]
++ *
++ * Undocumented. Asks whether the policy named by a GUID applies. Wine has
++ * no such policies, so none applies.
++ */
++BOOL WINAPI SHWindowsPolicy(REFGUID policy)
++{
++    TRACE("%s\n", debugstr_guid(policy));
++    return FALSE;
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index bde29a0..9649a2c 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -151,7 +151,7 @@
+ 187 stdcall -noname SHFreeShared(long long)
+ 188 stub -noname SHCreateWorkerWindowW
+ 189 stub -noname SHCreateOplockProvider
+-190 stub -noname SHWindowsPolicy
++190 stdcall -noname SHWindowsPolicy(ptr)
+ 191 stub -noname SHWindowsPolicyGetValue
+ 192 stub -noname IsAppCompatModeEnabled
+ 193 stdcall -noname SHGetObjectCompatFlags(ptr ptr)

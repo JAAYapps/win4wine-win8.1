@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] oleacc: String 64707 is "Start"
+
+Purpose: Windows 8.1's explorer.exe cannot create its taskbar window in
+Wine: CreateWindowExW(0x180, "Shell_TrayWnd", ...) returns NULL, so
+nothing is drawn (relay log). Inside the window's WM_CREATE the last
+calls are GetRoleTextW(0xfffffcc3, buffer, 260), which returns 0, and
+then WM_NCDESTROY.
+What the caller passes: role 0xfffffcc3 (-829), a 260-character buffer.
+Windows behavior (probe program on real Windows 8.1, build 9600):
+GetRoleTextW(-829), GetRoleTextW(64707) and GetRoleTextW(130243) all
+return 5 and "Start", so only the low 16 bits count; with a NULL buffer
+it returns 5; with room for 3 characters it returns 2 and "St". 64706
+gives "Window" and 64708 "More".
+Wine before: GetRoleTextW loads the string from oleacc's string table,
+which has no 64707: it returns 0.
+Change: the string table has 64707 "Start".
+Evidence in Wine: with the string, explorer gets past this point of
+WM_CREATE and goes on to DirectComposition (dcomp.dll ordinal 1017).
+Not verified against Windows (chosen here): the rest of that block of
+strings (only 64707 is added), and the text in other languages.
+---
+ dlls/oleacc/oleacc.rc | 1 +
+ 1 file changed, 1 insertion(+)
+diff --git a/dlls/oleacc/oleacc.rc b/dlls/oleacc/oleacc.rc
+index 4367c38..25c042c 100644
+--- a/dlls/oleacc/oleacc.rc
++++ b/dlls/oleacc/oleacc.rc
+@@ -28,6 +28,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
+ STRINGTABLE
+ {
+     0 "unknown object" /* undocumented */
++    64707 "Start" /* undocumented; asked for by Windows 8.1's explorer.exe */
+     ROLE_SYSTEM_TITLEBAR    "title bar"
+     ROLE_SYSTEM_MENUBAR     "menu bar"
+     ROLE_SYSTEM_SCROLLBAR   "scroll bar"
