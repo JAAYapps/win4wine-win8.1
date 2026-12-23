@@ -470,3 +470,4 @@
 0470-dcomp-objects-without-drawing.patch
 0471-windows.storage-shell32-workers.patch
 0472-shcore-GUIDFromStringW.patch
+0473-shcore-SHRegGetCLSIDKey.patch

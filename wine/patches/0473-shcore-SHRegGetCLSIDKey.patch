@@ -1,0 +1,117 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Implement ordinal 120 (SHRegGetCLSIDKey)
+
+Purpose: Windows 8.1's explorer.exe stopped at "Unimplemented function
+shcore.dll.SHRegGetCLSIDKey" (runs 48 and 49).
+Windows behavior: Windows 8.1's SHCore.dll exports ordinal 120 with no
+name (export table, winedump); its explorer.exe, shell32.dll, shlwapi.dll,
+twinui.dll, SettingsHandlers.dll, SyncEngine.dll and usercpl.dll import it
+by number (import tables). A logging stub in Wine (run 51) showed explorer
+passing (&CLSID_MyComputer, L"ShellFolder", 0, 0, 1, pointer). probes/
+clsidkey on a Windows 8.1 VM calls it as HRESULT f(REFGUID clsid,
+const WCHAR *subkey, BOOL per_user, BOOL create, REGSAM access, HKEY *key)
+in 17 cases:
+- per_user 0 opens HKCR\CLSID\{clsid}\subkey, including a class that is
+  only in HKCU\Software\Classes; per_user 1 opens
+  HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{clsid}\subkey
+  and does not look in HKCU\Software\Classes;
+- a NULL subkey gives the CLSID key itself;
+- create 1 creates the key (per_user 0: under HKLM\Software\Classes);
+- the key comes back opened with exactly the access asked for (1 and
+  KEY_READ seen); access 0 gives E_ACCESSDENIED;
+- a missing key gives HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), and every
+  failure leaves *key NULL; the last error is left alone.
+Windows 8.1's shlwapi ordinal 344 takes the same six arguments and gives
+the same answers (4 cases); called with five it crashes.
+Wine before: "120 stub -noname SHRegGetCLSIDKey" in shcore.spec. Wine's
+shlwapi SHRegGetCLSIDKeyW (ordinal 344) has an older five-argument form
+(no access argument) and is left as it is.
+Change: shcore ordinal 120 builds the key path and calls RegOpenKeyExW or
+RegCreateKeyExW with the access given.
+Evidence: the same probe under Wine (in a prefix where the My Computer
+ShellFolder key exists) gives the same results for the 17 shcore cases
+except two that come from Wine's registry, not from this function:
+opening an existing HKLM key with KEY_SET_VALUE succeeds (Windows 8.1
+denies it to the test user), and HKCR does not show a class that is only
+in HKCU\Software\Classes. Handle values and the case of the root key
+names (\REGISTRY\Machine against \REGISTRY\MACHINE) differ as well.
+---
+ dlls/shcore/main.c      | 55 +++++++++++++++++++++++++++++++++++++++++
+ dlls/shcore/shcore.spec |  2 +-
+ 2 files changed, 56 insertions(+), 1 deletion(-)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index ff6fc92..17ad227 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3467,3 +3467,58 @@ BOOL WINAPI GUIDFromStringW(const WCHAR *str, GUID *guid)
+     RtlInitUnicodeString(&guid_str, str);
+     return !RtlGUIDFromString(&guid_str, guid);
+ }
++
++/*************************************************************************
++ *      SHRegGetCLSIDKey        [SHCORE.120]
++ *
++ * Windows 8.1 exports this with no name; its explorer.exe, shell32.dll,
++ * shlwapi.dll, twinui.dll, SettingsHandlers.dll, SyncEngine.dll and
++ * usercpl.dll import it by number. It opens (or, with create, creates)
++ * CLSID\{clsid}\subkey under HKEY_CLASSES_ROOT, or with per_user under
++ * HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID, with
++ * the access asked for; NULL subkey gives the CLSID key itself, and a
++ * failure leaves *key NULL (probes/clsidkey on Windows 8.1). Wine's shlwapi
++ * SHRegGetCLSIDKeyW has the older form without the access argument.
++ */
++HRESULT WINAPI SHRegGetCLSIDKey(REFGUID clsid, const WCHAR *subkey, BOOL per_user, BOOL create,
++                                REGSAM access, HKEY *key)
++{
++    static const WCHAR user_prefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\";
++    static const WCHAR classes_prefix[] = L"CLSID\\";
++    const WCHAR *prefix = per_user ? user_prefix : classes_prefix;
++    UNICODE_STRING guid_str;
++    WCHAR *path;
++    size_t len;
++    LSTATUS ret;
++
++    TRACE("%s, %s, %d, %d, %#lx, %p\n", debugstr_guid(clsid), debugstr_w(subkey), per_user, create, access, key);
++
++    *key = NULL;
++    if (RtlStringFromGUID(clsid, &guid_str)) return E_OUTOFMEMORY;
++    len = wcslen(prefix) + guid_str.Length / sizeof(WCHAR) + (subkey ? 1 + wcslen(subkey) : 0) + 1;
++    if (!(path = malloc(len * sizeof(WCHAR))))
++    {
++        RtlFreeUnicodeString(&guid_str);
++        return E_OUTOFMEMORY;
++    }
++    wcscpy(path, prefix);
++    wcscat(path, guid_str.Buffer);
++    RtlFreeUnicodeString(&guid_str);
++    if (subkey)
++    {
++        wcscat(path, L"\\");
++        wcscat(path, subkey);
++    }
++
++    if (create)
++        ret = RegCreateKeyExW(per_user ? HKEY_CURRENT_USER : HKEY_CLASSES_ROOT, path, 0, NULL, 0, access, NULL, key, NULL);
++    else
++        ret = RegOpenKeyExW(per_user ? HKEY_CURRENT_USER : HKEY_CLASSES_ROOT, path, 0, access, key);
++    free(path);
++    if (ret)
++    {
++        *key = NULL;
++        return HRESULT_FROM_WIN32(ret);
++    }
++    return S_OK;
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index f834e07..f7d12c9 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -111,7 +111,7 @@
+ 115 stub -noname CreateRandomAccessStreamOnFileWithOptions
+ 116 stub -noname RandomAccessStreamCopyAsync
+ 117 stub -noname CreateRandomAccessStreamOnPlaceholderFile
+-120 stub -noname SHRegGetCLSIDKey
++120 stdcall -noname SHRegGetCLSIDKey(ptr wstr long long long ptr)
+ 121 stdcall -noname SHRegSetValue(long wstr wstr long long ptr long)
+ 122 stdcall SHRegGetValueFromHKCUHKLM(wstr wstr long ptr ptr ptr)
+ 123 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long)
