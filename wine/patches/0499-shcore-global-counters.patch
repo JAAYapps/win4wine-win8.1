@@ -19,20 +19,22 @@ Wine before: stubs in shcore.spec (Wine's shlwapi has older functions of
 the same names that take a semaphore handle; those are not changed).
 Change: the 58 counters live in one named shared memory section, so all
 processes of the session share them; Increment and Decrement are atomic.
+Each process keeps its handle to the section open: on Windows 8.1 as in
+Wine, a section whose creator closed its handle is no longer found by name,
+even while its view stays mapped (probes/counter/namedsec2.c, namedsec2.txt).
+With the handle closed, a child process saw its own counters (0 where the
+parent had 1); with it open, the child sees the parent's values, as on
+Windows 8.1 (probes/counter/counters2.c, counters2-win81.txt and
+counters2-wine.txt).
 Not verified against Windows (chosen here): ids outside 0 to 57 return 0
 and change nothing (Windows returned 1 for ids 58 and 1000 and 0 for -1);
 in Wine the counters start again from 0 when no process has the section
 open, while on Windows they outlived the probe processes.
 SHGlobalCounterSetValue (ordinal 133) is left a stub: no signature known.
 ---
- dlls/shcore/main.c      | 64 +++++++++++++++++++++++++++++++++++++++++
- dlls/shcore/shcore.spec |  6 ++--
- 2 files changed, 67 insertions(+), 3 deletions(-)
-diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
-index 4615668..fc5bd20 100644
 --- a/dlls/shcore/main.c
 +++ b/dlls/shcore/main.c
-@@ -3347,3 +3347,67 @@ BOOL WINAPI SHWindowsPolicy(REFGUID policy)
+@@ -3347,3 +3347,76 @@
      TRACE("%s\n", debugstr_guid(policy));
      return FALSE;
  }
@@ -52,11 +54,20 @@ index 4615668..fc5bd20 100644
 +    if (!(mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
 +                                       GLOBAL_COUNTER_COUNT * sizeof(LONG), L"__wine_shcore_global_counters")))
 +        return NULL;
++    /* The handle stays open: the name, and with it the counters, last only
++     * while some process holds a handle (a mapped view alone does not keep
++     * the name, on Windows 8.1 too). */
 +    view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
-+    CloseHandle(mapping);
-+    if (!view) return NULL;
++    if (!view)
++    {
++        CloseHandle(mapping);
++        return NULL;
++    }
 +    if (InterlockedCompareExchangePointer((void **)&global_counters, view, NULL))
++    {
 +        UnmapViewOfFile(view);
++        CloseHandle(mapping);
++    }
 +    return global_counters;
 +}
 +
@@ -100,8 +111,6 @@ index 4615668..fc5bd20 100644
 +    TRACE("%d\n", id);
 +    return counter ? InterlockedDecrement(counter) : 0;
 +}
-diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
-index 9649a2c..fdf2af2 100644
 --- a/dlls/shcore/shcore.spec
 +++ b/dlls/shcore/shcore.spec
 @@ -119,9 +119,9 @@
