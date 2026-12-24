@@ -21,6 +21,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -50,7 +51,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 17
+	VERSION = 18
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -587,6 +588,17 @@ func (p *prefix) registrations() {
 			}
 		}
 	}
+	// Japanese text in a font without it (the folder windows' address bar,
+	// Notepad): Wine's Uniscribe, which edit controls draw with, takes the
+	// characters from SimSun, which the prefix lacks, and they showed as
+	// boxes. The scripts' tags: hani, kana (as `w4w extras`).
+	for _, tag := range []string{"696e6168", "616e616b"} {
+		p.reg(`HKCU\Software\Wine\Uniscribe\Fallback`, tag, "Droid Sans Fallback")
+	}
+	// It asks for that font with the ANSI character set, which ReactOS's file
+	// does not claim to have: another font without the characters was taken.
+	p.reg(`HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`,
+		"Droid Sans Fallback,0", "Droid Sans Fallback,128")
 }
 
 func (p *prefix) menuFolders() {
@@ -978,6 +990,8 @@ func wineOr(wine string, config *pyjson.Object) string {
 }
 
 func stage(dest, wine string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := loadConfig(dest)
 	p := newPrefix(dest, wineOr(wine, config), configGet(config, "lang", "en"))
 	inf := filepath.Join(p.WineRoot(), "share/wine/wine.inf")

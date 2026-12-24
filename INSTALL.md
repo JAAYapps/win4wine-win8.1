@@ -68,13 +68,15 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 ## 2. スクリプトがすること
 
-1. パッケージを入れます（Wine のビルドの依存、Xorg、fcitx5 + Mozc など）。ディスプレイマネージャーが無ければ LightDM も入れます。
+1. パッケージを入れます（Wine が使うライブラリ、Xorg、fcitx5 + Mozc など）。コンパイラやヘッダーなど、ビルドに要るもの
+   （1.7 GB ほど）は、下の 2 か 3 をここでビルドするときだけ入れます。ディスプレイマネージャーが無ければ LightDM も入れます。
 2. Wine を用意します（`.local/wine-install`）。リリースのタグを取得したときは、そのリリースに添付したビルド済みの Wine と
    w4w を取得し、リリースの SHA256SUMS で確認します。Wine は x86_64 用（ARM64 では Box64 で動かします。下の
    「ARM64 のマシン」）と i386 用（未テスト）です。master などでは、Wine 11.0 を
    取得してパッチを当ててビルドします（4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
-3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
-   トレイの仲介（`bridge-wm/tray.c`）には、gcc と libxcb・GLib・GdkPixbuf のヘッダーが必要です（setup.sh が入れます）。
+3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウなど。`.local/bridge`）を用意します。x86_64 のマシンでリリースの
+   タグを取得したときは、これもリリースに添付したものを使います。master、ARM64、Debian 12 ではここでビルドします（gcc、
+   MinGW、libxcb・GLib などのヘッダーを setup.sh が入れます）。ソースが前と同じなら、2 回目からは作り直しません。
    ビルドできないときは、ここで止まります。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
@@ -308,6 +310,18 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 Wayland のセッションでは、Linux のアプリは出力ごとの倍率（`outputs` の `scale`）で描かれ、XP のシェルは DPI で描かれて、
 どの出力でもぼけません。DPI は主に使う出力の倍率に合わせてください（倍率 1.5 なら 144）。詳しくは [docs/wayland.md](docs/wayland.md) にあります。
 
+## スレッドの同期を速くする（ntsync、任意）
+
+ゲームなど、スレッドの同期が多い Windows のアプリ向けです。普段の操作の速さは変わりません。Linux 6.14 以降のカーネルに
+`ntsync` モジュールがあれば、読み込んで、ログインし直すだけです。無ければ今までどおり動きます。
+
+```bash
+sudo modprobe ntsync                                         # 今すぐ（ls /dev/ntsync で確かめる）
+echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf       # 次の起動からも
+```
+
+やめるときは `/etc/modules-load.d/ntsync.conf` を消して再起動します。
+
 ## 更新する
 
 ```sh
@@ -320,8 +334,13 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じ
 タグを checkout すると、git は「detached HEAD」と知らせますが、そのままで構いません。master を `git clone` で入れた環境も、
 同じ手順でリリースに移れます。開発中の master を試すときは `git checkout master && git pull` です。
 
-済んでいる段階は省きます。新しく必要になったパッケージを入れ、パッチが変わっていれば Wine の変わった部分をビルドし直し、bridge を
-ビルドし直します。次にログインしたときから新しいものを使います。
+済んでいる段階は省きます。新しく必要になったパッケージを入れ、Wine と bridge が変わっていれば、リリースのタグではそのリリースの
+ものを取得し、master などでは変わった部分をビルドし直します。次にログインしたときから新しいものを使います。
+
+セッションの中の端末から実行しても構いません。動いているセッションはログアウトするまで今の Wine のままで、新しい Wine は横
+（`.local/wine-install.next`）で待ち、次のログインで入れ替わります。XP のプレフィックスの更新もそのときに行うので、更新後の最初の
+ログインは「ようこそ」の画面がふだんより長く（1 分以上、遅いマシンでは数分）出ます。電源を切らずに待ってください（`setup.sh` も最後にそう知らせます）。ログアウトしてテキストコンソールから実行すれば、`setup.sh` の中で済みます。
+テーマ、DPI、フォントのスムージングのオプションは、セッションが動いている間は何も変えません（Windows 7 のテーマは変わります）。
 
 - **更新（checkout や pull）のあとは、ログアウトする前に必ず `scripts/setup.sh` を実行し直してください。** 0.18 からセッションと
   ログイン画面が C のプログラムになり、Python 版（`session/supervisor.py` など）は無くなりました。checkout や pull をしただけでは、

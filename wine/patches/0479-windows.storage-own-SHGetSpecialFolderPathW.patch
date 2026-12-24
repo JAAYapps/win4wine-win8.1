@@ -1,0 +1,253 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] windows.storage: its own SHGetSpecialFolderPathW
+
+Purpose: Windows 8.1's explorer.exe hung at start, a whole CPU core
+busy, in SHGetSpecialFolderPathW.
+Windows behavior: as for SHCreateDirectoryExW (patch 0475), Windows
+8.1's shell32.dll imports SHGetSpecialFolderPathW from
+api-ms-win-shell-shellfolders-l1-1-0 (its import table), which Wine's
+apiset schema sends to windows.storage.dll.
+Wine before: windows.storage imported it from shell32, here Windows
+8.1's, so the two jumped to each other forever (winedbg: explorer's
+call of SHELL32!SHGetSpecialFolderPathW with CSIDL_DESKTOPDIRECTORY and
+create).
+Change: windows.storage gets each folder's path itself, the way Wine's
+shell32 SHGetFolderPathW does for SHGFP_TYPE_CURRENT, CSIDL 0 to 59
+with shell32's CSIDL_Data types: user folders from HKCU's
+Explorer\User Shell Folders (the profile when there is no value),
+common folders from HKLM's, Program Files folders from
+Windows\CurrentVersion, Fonts and Resources under the Windows
+directory, System and SystemX86 from the system directories; virtual
+folders fail. A missing folder is created with SHCreateDirectoryExW
+when asked. windows.storage now imports advapi32 for RegGetValueW.
+Not as shell32: no defaults when a registry value is missing, and no
+symbolic links to the Unix home folders (wineboot made them when the
+prefix was created).
+Evidence: Windows 8.1's explorer.exe gets C:\users\<user>\Desktop and
+the Start Menu's Programs folder, and stops later on a Windows 8.1 DLL
+the test prefix lacked.
+Scope: windows.storage's SHGetSpecialFolderPathW; the other
+api-ms-win-shell-shellfolders functions still come from shell32.
+---
+ dlls/windows.storage/Makefile.in    |   2 +-
+ dlls/windows.storage/shellfolders.c | 184 +++++++++++++++++++++++++++++++++++-
+ 2 files changed, 183 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/windows.storage/Makefile.in b/dlls/windows.storage/Makefile.in
+index 2217919..18a5032 100644
+--- a/dlls/windows.storage/Makefile.in
++++ b/dlls/windows.storage/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE  = windows.storage.dll
+-IMPORTS = shell32 combase
++IMPORTS = shell32 combase advapi32
+ 
+ SOURCES = \
+ 	classes.idl \
+diff --git a/dlls/windows.storage/shellfolders.c b/dlls/windows.storage/shellfolders.c
+index 6dab646..15cf5eb 100644
+--- a/dlls/windows.storage/shellfolders.c
++++ b/dlls/windows.storage/shellfolders.c
+@@ -20,6 +20,7 @@
+ 
+ #include "windef.h"
+ #include "winbase.h"
++#include "winreg.h"
+ #define WINSHELLAPI
+ #include "shlobj.h"
+ 
+@@ -27,9 +28,9 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(storage);
+ 
+-/* Not taken from shell32: a Windows 8.1 shell32.dll sends this function
++/* Not taken from shell32: a Windows 8.1 shell32.dll sends these functions
+  * here through api-ms-win-shell-shellfolders, so shell32 must not be
+- * called for it. */
++ * called for them. */
+ 
+ static DWORD create_one_directory( const WCHAR *path, SECURITY_ATTRIBUTES *sec )
+ {
+@@ -91,3 +92,182 @@ int WINAPI SHCreateDirectoryExW( HWND hwnd, const WCHAR *path, SECURITY_ATTRIBUT
+     }
+     return ret;
+ }
++
++/* How each CSIDL from 0 to 59 gets its path, as in shell32's CSIDL_Data */
++enum folder_type
++{
++    FOLDER_NONE,     /* virtual or unassigned: no path */
++    FOLDER_MISSING,  /* has no path, S_FALSE */
++    FOLDER_USER,     /* HKCU User Shell Folders, or the profile when no value */
++    FOLDER_COMMON,   /* HKLM User Shell Folders */
++    FOLDER_CURRVER,  /* HKLM Software\Microsoft\Windows\CurrentVersion */
++    FOLDER_WINDOWS,  /* the Windows directory, then sub */
++    FOLDER_SYSTEM,   /* the system directory */
++    FOLDER_SYSTEMX86 /* the 32-bit system directory */
++};
++
++static const struct
++{
++    enum folder_type type;
++    const WCHAR *value;
++}
++folders[] =
++{
++    /* 0x00 CSIDL_DESKTOP */                 { FOLDER_USER, L"Desktop" },
++    /* 0x01 CSIDL_INTERNET */                { FOLDER_NONE },
++    /* 0x02 CSIDL_PROGRAMS */                { FOLDER_USER, L"Programs" },
++    /* 0x03 CSIDL_CONTROLS */                { FOLDER_NONE },
++    /* 0x04 CSIDL_PRINTERS */                { FOLDER_NONE },
++    /* 0x05 CSIDL_PERSONAL */                { FOLDER_USER, L"Personal" },
++    /* 0x06 CSIDL_FAVORITES */               { FOLDER_USER, L"Favorites" },
++    /* 0x07 CSIDL_STARTUP */                 { FOLDER_USER, L"StartUp" },
++    /* 0x08 CSIDL_RECENT */                  { FOLDER_USER, L"Recent" },
++    /* 0x09 CSIDL_SENDTO */                  { FOLDER_USER, L"SendTo" },
++    /* 0x0a CSIDL_BITBUCKET */               { FOLDER_NONE },
++    /* 0x0b CSIDL_STARTMENU */               { FOLDER_USER, L"Start Menu" },
++    /* 0x0c CSIDL_MYDOCUMENTS */             { FOLDER_NONE },
++    /* 0x0d CSIDL_MYMUSIC */                 { FOLDER_USER, L"My Music" },
++    /* 0x0e CSIDL_MYVIDEO */                 { FOLDER_USER, L"My Videos" },
++    /* 0x0f unassigned */                    { FOLDER_NONE },
++    /* 0x10 CSIDL_DESKTOPDIRECTORY */        { FOLDER_USER, L"Desktop" },
++    /* 0x11 CSIDL_DRIVES */                  { FOLDER_NONE },
++    /* 0x12 CSIDL_NETWORK */                 { FOLDER_NONE },
++    /* 0x13 CSIDL_NETHOOD */                 { FOLDER_USER, L"NetHood" },
++    /* 0x14 CSIDL_FONTS */                   { FOLDER_WINDOWS, L"Fonts" },
++    /* 0x15 CSIDL_TEMPLATES */               { FOLDER_USER, L"Templates" },
++    /* 0x16 CSIDL_COMMON_STARTMENU */        { FOLDER_COMMON, L"Common Start Menu" },
++    /* 0x17 CSIDL_COMMON_PROGRAMS */         { FOLDER_COMMON, L"Common Programs" },
++    /* 0x18 CSIDL_COMMON_STARTUP */          { FOLDER_COMMON, L"Common StartUp" },
++    /* 0x19 CSIDL_COMMON_DESKTOPDIRECTORY */ { FOLDER_COMMON, L"Common Desktop" },
++    /* 0x1a CSIDL_APPDATA */                 { FOLDER_USER, L"AppData" },
++    /* 0x1b CSIDL_PRINTHOOD */               { FOLDER_USER, L"PrintHood" },
++    /* 0x1c CSIDL_LOCAL_APPDATA */           { FOLDER_USER, L"Local AppData" },
++    /* 0x1d CSIDL_ALTSTARTUP */              { FOLDER_MISSING },
++    /* 0x1e CSIDL_COMMON_ALTSTARTUP */       { FOLDER_MISSING },
++    /* 0x1f CSIDL_COMMON_FAVORITES */        { FOLDER_COMMON, L"Common Favorites" },
++    /* 0x20 CSIDL_INTERNET_CACHE */          { FOLDER_USER, L"Cache" },
++    /* 0x21 CSIDL_COOKIES */                 { FOLDER_USER, L"Cookies" },
++    /* 0x22 CSIDL_HISTORY */                 { FOLDER_USER, L"History" },
++    /* 0x23 CSIDL_COMMON_APPDATA */          { FOLDER_COMMON, L"Common AppData" },
++    /* 0x24 CSIDL_WINDOWS */                 { FOLDER_WINDOWS },
++    /* 0x25 CSIDL_SYSTEM */                  { FOLDER_SYSTEM },
++    /* 0x26 CSIDL_PROGRAM_FILES */           { FOLDER_CURRVER, L"ProgramFilesDir" },
++    /* 0x27 CSIDL_MYPICTURES */              { FOLDER_USER, L"My Pictures" },
++    /* 0x28 CSIDL_PROFILE */                 { FOLDER_USER },
++    /* 0x29 CSIDL_SYSTEMX86 */               { FOLDER_SYSTEMX86 },
++    /* 0x2a CSIDL_PROGRAM_FILESX86 */        { FOLDER_CURRVER, L"ProgramFilesDir (x86)" },
++    /* 0x2b CSIDL_PROGRAM_FILES_COMMON */    { FOLDER_CURRVER, L"CommonFilesDir" },
++    /* 0x2c CSIDL_PROGRAM_FILES_COMMONX86 */ { FOLDER_CURRVER, L"CommonFilesDir (x86)" },
++    /* 0x2d CSIDL_COMMON_TEMPLATES */        { FOLDER_COMMON, L"Common Templates" },
++    /* 0x2e CSIDL_COMMON_DOCUMENTS */        { FOLDER_COMMON, L"Common Documents" },
++    /* 0x2f CSIDL_COMMON_ADMINTOOLS */       { FOLDER_COMMON, L"Common Administrative Tools" },
++    /* 0x30 CSIDL_ADMINTOOLS */              { FOLDER_USER, L"Administrative Tools" },
++    /* 0x31 CSIDL_CONNECTIONS */             { FOLDER_NONE },
++    /* 0x32 unassigned */                    { FOLDER_NONE },
++    /* 0x33 unassigned */                    { FOLDER_NONE },
++    /* 0x34 unassigned */                    { FOLDER_NONE },
++    /* 0x35 CSIDL_COMMON_MUSIC */            { FOLDER_COMMON, L"CommonMusic" },
++    /* 0x36 CSIDL_COMMON_PICTURES */         { FOLDER_COMMON, L"CommonPictures" },
++    /* 0x37 CSIDL_COMMON_VIDEO */            { FOLDER_COMMON, L"CommonVideo" },
++    /* 0x38 CSIDL_RESOURCES */               { FOLDER_WINDOWS, L"Resources" },
++    /* 0x39 CSIDL_RESOURCES_LOCALIZED */     { FOLDER_MISSING },
++    /* 0x3a CSIDL_COMMON_OEM_LINKS */        { FOLDER_NONE },
++    /* 0x3b CSIDL_CDBURN_AREA */             { FOLDER_USER, L"CD Burning" },
++};
++
++static const WCHAR shell_folders_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
++
++/* the value, with environment strings expanded */
++static HRESULT read_path_value( HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *path )
++{
++    WCHAR raw[MAX_PATH];
++    DWORD size = sizeof(raw);
++    LSTATUS status;
++
++    status = RegGetValueW( root, key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
++                           NULL, raw, &size );
++    if (status) return HRESULT_FROM_WIN32( status );
++    if (!ExpandEnvironmentStringsW( raw, path, MAX_PATH )) return HRESULT_FROM_WIN32( GetLastError() );
++    return S_OK;
++}
++
++static void append( WCHAR *path, const WCHAR *sub )
++{
++    int len = lstrlenW( path );
++
++    if (!sub) return;
++    if (len && path[len - 1] != '\\') path[len++] = '\\';
++    lstrcpynW( path + len, sub, MAX_PATH - len );
++}
++
++/* The path of CSIDL folder (with its CSIDL_FLAG_* bits), as shell32's
++ * SHGetFolderPathW gives it for SHGFP_TYPE_CURRENT and no token. */
++static HRESULT get_folder_path( HWND hwnd, int csidl, WCHAR *path )
++{
++    unsigned int folder = csidl & CSIDL_FOLDER_MASK;
++    HRESULT hr = S_OK;
++    int ret;
++
++    path[0] = 0;
++    if (folder >= ARRAY_SIZE(folders)) return E_INVALIDARG;
++
++    switch (folders[folder].type)
++    {
++    case FOLDER_NONE:
++        return E_INVALIDARG;
++    case FOLDER_MISSING:
++        return S_FALSE;
++    case FOLDER_USER:
++        if (folders[folder].value)
++            hr = read_path_value( HKEY_CURRENT_USER, shell_folders_key, folders[folder].value, path );
++        else if (!ExpandEnvironmentStringsW( L"%USERPROFILE%", path, MAX_PATH ) || path[0] == '%')
++            hr = E_FAIL;
++        break;
++    case FOLDER_COMMON:
++        hr = read_path_value( HKEY_LOCAL_MACHINE, shell_folders_key, folders[folder].value, path );
++        break;
++    case FOLDER_CURRVER:
++        hr = read_path_value( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion",
++                              folders[folder].value, path );
++        break;
++    case FOLDER_WINDOWS:
++        GetWindowsDirectoryW( path, MAX_PATH );
++        append( path, folders[folder].value );
++        break;
++    case FOLDER_SYSTEM:
++        GetSystemDirectoryW( path, MAX_PATH );
++        break;
++    case FOLDER_SYSTEMX86:
++        if (!GetSystemWow64DirectoryW( path, MAX_PATH )) GetSystemDirectoryW( path, MAX_PATH );
++        break;
++    }
++    if (FAILED(hr))
++    {
++        path[0] = 0;
++        return hr;
++    }
++
++    if ((csidl & CSIDL_FLAG_DONT_VERIFY) || GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES)
++        return hr;
++    if (!(csidl & CSIDL_FLAG_CREATE)) return HRESULT_FROM_WIN32( ERROR_PATH_NOT_FOUND );
++
++    ret = SHCreateDirectoryExW( hwnd, path, NULL );
++    if (ret && ret != ERROR_ALREADY_EXISTS) return E_FAIL;
++    return hr;
++}
++
++/*************************************************************************
++ * SHGetSpecialFolderPathW      (windows.storage.@)
++ */
++BOOL WINAPI SHGetSpecialFolderPathW( HWND hwnd, WCHAR *path, int csidl, BOOL create )
++{
++    WCHAR buffer[MAX_PATH];
++    HRESULT hr;
++
++    TRACE( "(%p, %p, %#x, %d)\n", hwnd, path, csidl, create );
++
++    hr = get_folder_path( hwnd, csidl | (create ? CSIDL_FLAG_CREATE : 0), buffer );
++    if (path) lstrcpyW( path, buffer );
++    TRACE( "returning %#lx, %s\n", hr, debugstr_w( buffer ) );
++    return hr == S_OK;
++}

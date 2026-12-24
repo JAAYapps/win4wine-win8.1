@@ -153,7 +153,7 @@ cd ~/win4wine
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
 `--greeter` はログオン画面もそのシェルのものにします（付けなければ、今のログイン画面のまま）。
-リリースのタグからなら、Wine はビルド済みのものを取得します（master からインストールする場合は Wine をビルドするので、その分のストレージと時間が必要になります）。
+リリースのタグからなら、ビルド済みのものを取得します（master からインストールする場合は Wine などをビルドするので、その分のストレージと時間が必要になります）。
 
 **3. 再起動する**
 
@@ -180,7 +180,7 @@ cd ~/win4wine
 ```text
 LightDM ─ ログオン画面 (greeter/)
    └─ シェルのセッション (session/supervisor.c)
-        ├─ Wine 11.0 + 434 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 446 本のパッチ (wine/patches/)
         │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）

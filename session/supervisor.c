@@ -74,6 +74,7 @@ static struct {
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
     bool compositor, xp, win7, win2k, guarded;
+    bool wine_waits; /* an update's Wine stays beside the one in use */
     char **env;
     GPtrArray *wine_envs;          /* char ** each */
     const char *input_method;
@@ -672,6 +673,46 @@ static GPtrArray *missing_frontends(void)
     return missing;
 }
 
+/* Ubuntu's login (im-config) has started IBus on this display, unless the user
+ * chose otherwise. fcitx5 ends it when it is ready; until then IBus starts up
+ * on a processor that the shell needs. The daemon comes first (the lowest
+ * number), then its panel and helpers, which would wait for another daemon. */
+static void end_ibus(void)
+{
+    const char *display = g_getenv("DISPLAY");
+    if (!display)
+        return;
+    char *ours = g_strconcat("DISPLAY=", display, NULL);
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        int pid = atoi(e->d_name);
+        char *folder = pid > 0 ? g_strdup_printf("/proc/%d", pid) : NULL, *name = NULL, *environment = NULL;
+        struct stat st;
+        gsize size = 0;
+        if (folder && !stat(folder, &st) && st.st_uid == getuid()) {
+            char *comm = g_build_filename(folder, "comm", NULL), *env = g_build_filename(folder, "environ", NULL);
+            if (g_file_get_contents(comm, &name, NULL, NULL) && g_str_has_prefix(name, "ibus-") &&
+                strcmp(name, "ibus-portal\n") &&
+                g_file_get_contents(env, &environment, &size, NULL)) {
+                for (char *v = environment; v < environment + size; v += strlen(v) + 1)
+                    if (!strcmp(v, ours)) {
+                        kill(pid, SIGTERM);
+                        break;
+                    }
+            }
+            g_free(comm);
+            g_free(env);
+        }
+        g_free(folder);
+        g_free(name);
+        g_free(environment);
+    }
+    if (d)
+        closedir(d);
+    g_free(ours);
+}
+
 static Proc *start_input_method(void)
 {
     if (!S.input_method || xim_server("fcitx"))
@@ -689,6 +730,7 @@ static Proc *start_input_method(void)
     }
     g_ptr_array_free(missing, TRUE);
     fcitx_defaults();
+    end_ibus();
     char **command = strv_new("fcitx5", NULL);
     Proc *p = spawn(command, "fcitx5");
     g_strfreev(command);
@@ -1467,6 +1509,31 @@ static void stop_wine(void)
     g_free(directory);
 }
 
+/* XP Explorer's additions that an update during a session could not make
+ * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
+ * failure must not slow down every login. */
+static void add_additions(void)
+{
+    char *pending = path(S.prefix, ".additions-pending", NULL);
+    if (S.xp && !S.wine_waits && is_file(pending)) {
+        char *script = path(S.root, "scripts/xp-additions.sh", NULL);
+        char *log = path(S.state, "additions.log", NULL);
+        /* Its whole process group, if it hangs: the login must go on. */
+        char **command = strv_new("timeout", "-k", "10", "1200", script, S.prefix, S.wine, NULL);
+        double started = monotonic();
+        int result = run_command(command, NULL, log, false, -1);
+        if (result)
+            say("The XP Explorer additions failed (%d): see %s and run scripts/setup.sh again", result, log);
+        else
+            say("Added the XP Explorer additions in %.0f s", monotonic() - started);
+        unlink(pending);
+        g_strfreev(command);
+        g_free(log);
+        g_free(script);
+    }
+    g_free(pending);
+}
+
 /* Wayland: the outputs' scale and place (wlr-randr), and Win32's primary monitor.
  *
  * The compositor puts the primary output first for Xwayland and makes it
@@ -1715,6 +1782,7 @@ static void run(void)
     strv_append(&command, S.prefix);
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
+    add_additions();
     int staged = run_command(command, NULL, NULL, false, -1);
     g_strfreev(command);
     g_free(w4w);
@@ -1891,6 +1959,24 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
+/* An update made during a session leaves its Wine beside the one in use
+ * (scripts/setup.sh); it takes its place now, unless another session still
+ * runs from that one. */
+static void take_wine(void)
+{
+    char *w4w = path(S.root, W4W, NULL), *install = path(S.root, ".local/wine-install", NULL);
+    char *next = g_strconcat(install, ".next", NULL);
+    if (g_file_test(next, G_FILE_TEST_IS_DIR)) {
+        char **command = strv_new(w4w, "wine-install", "--take", install, NULL);
+        S.wine_waits = run_command(command, NULL, NULL, false, -1) != 0;
+        say(S.wine_waits ? "the new Wine waits: programs still run from the present one" : "took the new Wine");
+        g_strfreev(command);
+    }
+    g_free(next);
+    g_free(install);
+    g_free(w4w);
+}
+
 /* session.json "window_snap", true by default in every shell's session. */
 static bool window_snap(Json *config)
 {
@@ -1905,6 +1991,7 @@ static void setup(const char *config_path)
         fatal("%s: %s", config_path, error ? error : "not an object");
     huge_pages();
     S.root = g_strdup(checkout_root());
+    take_wine();
     S.wine = resolve("wine", json_str(S.config, "wine", NULL));
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */

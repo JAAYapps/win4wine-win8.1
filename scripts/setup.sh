@@ -223,16 +223,24 @@ mkdir -p "$local"
 arch_display_manager() {
     basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)" .service
 }
+arch_install() {
+    mapfile -t missing < <(pacman -T "$@" || true)
+    if ((${#missing[@]})); then
+        sudo pacman -S --needed --noconfirm "${missing[@]}"
+    else
+        printf 'All installed\n'
+    fi
+}
 arch_packages() {
     packages=(
-        # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
-        base-devel flex bison pkgconf git ca-certificates gettext
+        git ca-certificates xz
+        # Wine's libraries (these packages have their headers too)
+        libunwind libxfixes
         libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite
         # (libpulse: Wine plays through PipeWire or PulseAudio and sets the system volume)
         freetype2 fontconfig gnutls libglvnd alsa-lib libpulse dbus systemd-libs libcups
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
         gstreamer gst-plugins-base gst-plugins-good gst-plugins-ugly gst-libav
-        mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
@@ -241,7 +249,7 @@ arch_packages() {
         # the WM, the tray bridge, the session's programs, the lock screens, the
         # logon screens and the permission prompt, all in C (bridge-wm/*.c,
         # session/*.c, greeter/*.c; these packages have their headers)
-        libxcb glib2 gdk-pixbuf2 librsvg pango cairo
+        libxcb glib2 gdk-pixbuf2 librsvg pango cairo wayland libxkbcommon
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
         curl
@@ -264,7 +272,7 @@ arch_packages() {
     if [[ $wayland == yes ]]; then
         packages+=(
             # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
-            meson ninja wayland-protocols wayland libxkbcommon libxml2
+            base-devel pkgconf git meson ninja wayland-protocols wayland libxkbcommon libxml2
             cairo pango glib2 libinput pixman libpng
             librsvg libdrm mesa seatd libdisplay-info
             libliftoff lcms2 hwdata libxcb xcb-util-errors xcb-util-wm xcb-util-renderutil
@@ -278,12 +286,7 @@ arch_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
-    mapfile -t missing < <(pacman -T "${packages[@]}" || true)
-    if ((${#missing[@]})); then
-        sudo pacman -S --needed --noconfirm "${missing[@]}"
-    else
-        printf 'All installed\n'
-    fi
+    arch_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
         sudo systemctl enable --force lightdm.service
@@ -305,17 +308,15 @@ fedora_install() {
 }
 fedora_packages() {
     packages=(
-        # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
-        gcc gcc-c++ make flex bison pkgconf-pkg-config git ca-certificates gettext
-        libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel
-        libXinerama-devel libXcomposite-devel
+        git ca-certificates
+        # Wine's libraries
         # (pulseaudio-libs: Wine plays through PipeWire or PulseAudio and sets the system volume)
-        freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel
-        dbus-devel systemd-devel cups-devel libunwind
+        libX11 libXext libXrender libXrandr libXi libXcursor libXinerama libXcomposite libXfixes
+        freetype fontconfig gnutls libglvnd-glx libglvnd-egl alsa-lib pulseaudio-libs
+        dbus-libs systemd-libs cups-libs libunwind
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
-        gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-good
+        gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good
         gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
-        mingw32-gcc mingw64-gcc
         # extraction, prefix creation
         cabextract xorg-x11-server-Xvfb xorg-x11-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
@@ -324,7 +325,7 @@ fedora_packages() {
         # the WM, the tray bridge, the session's programs, the lock screens, the
         # logon screens and the permission prompt, all in C (bridge-wm/*.c,
         # session/*.c, greeter/*.c)
-        libxcb-devel glib2-devel gdk-pixbuf2-devel librsvg2 pango-devel cairo-devel
+        libxcb glib2 gdk-pixbuf2 librsvg2 pango cairo libwayland-client libxkbcommon
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
         curl xz
@@ -346,6 +347,8 @@ fedora_packages() {
     if [[ $wayland == yes ]]; then
         packages+=(
             # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
+            gcc gcc-c++ make pkgconf-pkg-config git
+            glib2-devel gdk-pixbuf2-devel pango-devel cairo-devel libxcb-devel
             meson ninja-build wayland-protocols-devel wayland-devel libxkbcommon-devel libxml2-devel
             libinput-devel pixman-devel libpng-devel librsvg2-devel libdrm-devel
             mesa-libgbm-devel mesa-libEGL-devel mesa-libGLES-devel libseat-devel libdisplay-info-devel
@@ -370,6 +373,61 @@ fedora_packages() {
     [[ $(systemctl get-default) == graphical.target ]] || sudo systemctl set-default graphical.target
 }
 
+# debian_install NAME...: those that are missing, where NAME may be a library
+# that the 64-bit time_t transition (Debian 13, Ubuntu 24.04) renamed to NAMEt64
+debian_install() {
+    local package names=()
+    missing=()
+    for package in "$@"; do
+        [[ -n $package ]] || continue
+        dpkg-query -W -f='${Status}\n' "$package" "${package}t64" 2>/dev/null | grep -q 'install ok installed' ||
+            missing+=("$package")
+    done
+    if ((${#missing[@]} == 0)); then
+        printf 'All installed\n'
+        return
+    fi
+    sudo apt-get update
+    for package in "${missing[@]}"; do
+        if [[ $package == lib* && $package != *-dev ]] && apt-cache show "${package}t64" >/dev/null 2>&1; then
+            package=${package}t64
+        fi
+        names+=("$package")
+    done
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${names[@]}"
+}
+# What building Wine and .local/bridge here needs besides: compilers and
+# headers, about 1.7 GB. Only then: a release has them built.
+build_ready=no
+build_packages() {
+    [[ $build_ready == no ]] || return 0
+    build_ready=yes
+    printf 'Installing what building needs\n'
+    if [[ $distro == arch ]]; then
+        # (i686 and x86_64 MinGW: Wine's PE modules, the Win32 helpers)
+        arch_install base-devel flex bison pkgconf gettext mingw-w64-gcc
+    elif [[ $distro == fedora ]]; then
+        fedora_install gcc gcc-c++ make flex bison pkgconf-pkg-config gettext mingw32-gcc mingw64-gcc \
+            libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel \
+            libXinerama-devel libXcomposite-devel \
+            freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel \
+            dbus-devel systemd-devel cups-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+            libxcb-devel glib2-devel gdk-pixbuf2-devel pango-devel cairo-devel
+    else
+        # (gettext: msgfmt, for Wine's own programs and dialogs in the session's
+        # language; libxcomposite-dev: Direct3D and OpenGL drawn into child windows,
+        # e.g. Windows 7's card games)
+        debian_install build-essential flex bison pkg-config gettext gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libxcomposite-dev libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev \
+            libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
+            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
+            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
+    fi
+}
+
 step 'Packages'
 if [[ $distro == arch ]]; then
     arch_packages
@@ -377,19 +435,16 @@ elif [[ $distro == fedora ]]; then
     fedora_packages
 else
     packages=(
-        # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
-        build-essential flex bison pkg-config git ca-certificates
-        # Wine's translations (msgfmt): Wine's own programs and dialogs in the session's language
-        gettext
-        # (libxcomposite-dev: Direct3D and OpenGL drawn into child windows, e.g. Windows 7's card games)
-        libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev
-        # (libpulse-dev: Wine plays through PipeWire or PulseAudio and sets the system volume)
-        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev
+        git ca-certificates
+        # Wine's libraries (libcups2 is libcups2t64 on Debian 13: debian_install)
+        # (libpulse0: Wine plays through PipeWire or PulseAudio and sets the system volume)
+        libx11-6 libxext6 libxrender1 libxrandr2 libxi6 libxcursor1 libxinerama1 libxcomposite1 libxfixes3
+        libfreetype6 libfontconfig1 libgnutls30 libgl1 libegl1 libasound2 libpulse0 libdbus-1-3 libudev1 libcups2
+        libunwind8
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
-        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+        libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
         # (plugins-ugly has the ASF reader of .wma files, libav their decoder)
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
-        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
@@ -398,9 +453,9 @@ else
         # the WM, the tray bridge, the session's programs, the lock screens, the
         # logon screens and the permission prompt, all in C (bridge-wm/*.c,
         # session/*.c, greeter/*.c)
-        libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev
-        libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev
-        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
+        libxcb1 libxcb-composite0 libxcb-damage0 libxcb-shape0 libxcb-xtest0 libxcb-randr0
+        libxcb-present0 libxcb-render0 libxcb-xfixes0 libwayland-client0 libxkbcommon0
+        libglib2.0-0 libgdk-pixbuf-2.0-0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 librsvg2-common
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
         curl ca-certificates xz-utils
@@ -423,6 +478,7 @@ else
     if [[ $wayland == yes ]]; then
         packages+=(
             # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
+            build-essential pkg-config
             meson ninja-build wayland-protocols libwayland-dev libxkbcommon-dev libxml2-dev
             libcairo2-dev libpango1.0-dev libglib2.0-dev libinput-dev libpixman-1-dev libpng-dev
             librsvg2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libseat-dev libdisplay-info-dev
@@ -449,17 +505,7 @@ else
     if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
         packages=("${packages[@]/libxcb-errors-dev}")
     fi
-    missing=()
-    for package in "${packages[@]}"; do
-        [[ -n $package ]] || continue
-        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
-    done
-    if ((${#missing[@]})); then
-        sudo apt-get update
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
-    else
-        printf 'All installed\n'
-    fi
+    debian_install "${packages[@]}"
     # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
     if [[ " ${missing[*]} " == *' samba '* ]]; then
@@ -556,7 +602,7 @@ make_locale() {
 
 step 'Tools'
 # A release checkout (its tag, with w4w/ and wine/ as tagged) takes the
-# release's own builds: w4w and Wine for this machine (ARM64: x86_64's Wine,
+# release's own builds: w4w, Wine and .local/bridge for this machine (ARM64: x86_64's Wine,
 # run under Box64), which
 # .github/workflows/wine.yml attaches to the release with their SHA256SUMS.
 # Anything else, or a failed download, builds them here.
@@ -633,6 +679,29 @@ wine_built() {
     [[ -x $1/bin/wine ]] && [[ -f $1/lib/wine/x86_64-windows/win4wine-controls.dll ||
                                -f $1/lib/wine/i386-windows/win4wine-controls.dll ]]
 }
+# A session that runs keeps the Wine it runs from: a new one waits beside it,
+# as .local/wine-install.next, and the next login takes it (w4w wine-install).
+wine_next=$local/wine-install.next
+# in_use: a Wine runs in the prefix $prefix; one that is ending gets a few seconds
+in_use() {
+    local n
+    for n in 1 2 3 4 5 6; do
+        "$w4w" wine-install --prefix-in-use "$prefix" || return 1
+        sleep 1
+    done
+}
+# leave_settings: the theme, the DPI and the font smoothing cannot change under
+# a running session (only Windows 7's theme can)
+leave_settings() {
+    local left=()
+    [[ $theme_given == no || $shell == win7 ]] || left+=(--theme)
+    [[ -z $dpi ]] || left+=(--dpi)
+    [[ -z $smoothing ]] || left+=(--font-smoothing)
+    ((${#left[@]})) && in_use || return 0
+    printf 'The session is running, so %s changed nothing: log off and run this from a text console (see INSTALL.md)\n' "${left[*]}"
+    dpi= smoothing=
+    [[ $shell == win7 ]] || theme_given=no
+}
 # The release's Wine, built with this checkout's patches, as .local/wine-install
 wine_release() {
     local name=win4wine-wine-$release_tag archive unpack
@@ -658,9 +727,10 @@ wine_release() {
         rm -rf "$unpack"
         return 1
     fi
-    rm -rf "$local/wine-install"
-    mv "$unpack/$name" "$local/wine-install"
+    rm -rf "$wine_next"
+    mv "$unpack/$name" "$wine_next"
     rm -rf "$unpack" "$local/release-wine"
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     wine_downloaded=yes
 }
 # The patches of this checkout; a build records those it was made with.
@@ -671,11 +741,21 @@ box64_wine() {
     [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || return 0
     command -v box64 >/dev/null ||
         { printf 'Box64 runs Wine on ARM64: install box64 (see INSTALL.md) and run this again\n' >&2; exit 1; }
+    # Its programs name .local/wine-install, whichever Wine that is.
+    [[ $wine_waits == no || ! -x $local/wine-box64/bin/wine ]] || { wine=$local/wine-box64/bin/wine; return 0; }
     rm -rf "$local/wine-box64"
     "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" \
         ${box64_libs:+--libs "$box64_libs"}
     wine=$local/wine-box64/bin/wine
 }
+# wine_current DIR: DIR is a Wine with this checkout's patches
+wine_current() { wine_built "$1" && [[ $(cat "$1/win4wine-patches" 2>/dev/null) == "$patches" ]]; }
+wine_waits=no
+if wine_current "$local/wine-install"; then
+    rm -rf "$wine_next"  # of another checkout
+elif wine_current "$wine_next"; then
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
+fi
 if [[ -n $prebuilt ]]; then
     wine_built "$prebuilt" ||
         { printf '%s is not a Wine install built by wine/build.sh\n' "$prebuilt" >&2; exit 1; }
@@ -683,10 +763,11 @@ if [[ -n $prebuilt ]]; then
     printf 'Using %s: %s\n' "$prebuilt" "$("$wine" --version)"
     [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
-elif wine_built "$local/wine-install" &&
-        [[ $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
+elif [[ $wine_waits == yes ]] || wine_current "$local/wine-install" || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
-    kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    new=$local/wine-install
+    [[ $wine_waits == no ]] || new=$wine_next
+    kind=$(cat "$new/win4wine-build" 2>/dev/null || echo debug)
     box64_wine
     if [[ -n ${wine_downloaded:-} ]]; then
         printf 'Downloaded: %s (the %s release'"'"'s build)\n' "$("$wine" --version)" "$release_tag"
@@ -704,16 +785,64 @@ else
     if [[ -x $wine ]]; then
         printf 'The patches changed since the last build; rebuilding what they touch\n'
     fi
+    build_packages
     printf 'Building Wine with %s jobs (log: .local/wine-build.log); this takes a long time\n' "$jobs"
     # Optimised, without debug symbols (wine/build.sh)
     JOBS=$jobs WIN4WINE_RELEASE=1 "$w4w" progress "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
         { tail -20 "$local/wine-build.log" >&2; printf 'Wine build failed; see .local/wine-build.log\n' >&2; exit 1; }
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     "$wine" --version
+fi
+if [[ $wine_waits == yes ]]; then
+    printf 'Programs run from the present Wine (a session?): the next login after they end takes the new one\n'
 fi
 
 step 'Bridge'
-"$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
-printf 'Built .local/bridge\n'
+# bridge_current DIR: DIR is a bridge of this checkout's sources whose programs
+# find their libraries here. Built on Debian 13; older systems build it.
+bridge_state=$("$root/bridge-wm/build.sh" --state) || bridge_state=
+bridge_current() {
+    local program magic found
+    [[ -n $bridge_state && $(cat "$1/win4wine-sources" 2>/dev/null) == "$bridge_state" ]] || return 1
+    for program in "$1"/*; do
+        magic=
+        [[ ! -f $program ]] || IFS= read -r -N 4 magic 2>/dev/null < "$program" || true
+        [[ $magic == $'\x7fELF' ]] || continue
+        found=$(ldd -r "$program" 2>&1) || return 1
+        ! grep -q 'not found\|undefined symbol' <<< "$found" || return 1
+    done
+}
+# The release's .local/bridge. Each program is replaced by a new file: a
+# running session keeps its own.
+bridge_release() {
+    local name=win4wine-bridge-$release_tag archive unpack=$local/bridge.unpack
+    [[ -n $release_tag && -n $bridge_state && $(uname -m) == x86_64 ]] || return 1
+    archive=$local/release-bridge/$name-linux-amd64.tar.xz
+    release_asset "$name-linux-amd64.tar.xz" "$archive" || return 1
+    rm -rf "$unpack"
+    mkdir -p "$unpack" "$local/bridge"
+    tar -C "$unpack" -xJf "$archive" || { rm -rf "$unpack"; return 1; }
+    if ! bridge_current "$unpack/$name"; then
+        printf 'The release'"'"'s bridge does not fit this checkout or system; building it here\n' >&2
+        rm -rf "$unpack"
+        return 1
+    fi
+    rm -f "$local/bridge/win4wine-sources"
+    mv "$unpack/$name/win4wine-sources" "$unpack/"
+    mv -f "$unpack/$name"/* "$local/bridge/"
+    mv "$unpack/win4wine-sources" "$local/bridge/"  # last: all of it is there
+    rm -rf "$unpack" "$local/release-bridge"
+}
+if bridge_current "$local/bridge"; then
+    printf '.local/bridge: up to date\n'
+elif bridge_release; then
+    printf 'Downloaded .local/bridge (the %s release'"'"'s build)\n' "$release_tag"
+else
+    build_packages
+    printf 'Building .local/bridge\n'
+    "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
+    printf 'Built .local/bridge\n'
+fi
 
 # Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
@@ -793,6 +922,7 @@ if [[ $shell == xp ]]; then
         touch "$prefix/.theme-pending"
     fi
     [[ ! -f $prefix/.theme-pending ]] || theme_given=yes
+    leave_settings
     if [[ $theme_given == yes ]]; then
         WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' \
             "$w4w" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" \
@@ -821,26 +951,17 @@ if [[ $shell == xp ]]; then
     # left column and Regional and Language Options, whose input languages
     # start as the system's keyboard layout. Again when they change or after
     # a Wine build.
-    if ! "$w4w" extras "$prefix" --check "$wine"; then
+    # They need the prefix to themselves: under a running session, the next
+    # login adds them (additions_wait, below).
+    if [[ $wine_waits == no ]] && "$w4w" extras "$prefix" --check "$wine"; then
+        printf 'XP Explorer additions: up to date\n'
+    elif [[ $wine_waits == yes ]] || in_use; then
+        printf 'XP Explorer additions: the next login adds them\n'
+    else
         printf 'Adding the XP Explorer additions (log: .local/prefix.log)\n'
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
-            "$1/.local/bin/w4w" extras "$2" --wine "$3" &&
-            "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
-            "$1/.local/bin/w4w" pins "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
-            { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
-        # The additions update the prefix after a Wine build, so XP's registry
-        # profile is outdated now. Write it here, as the login would (it takes
-        # minutes on a slow machine); their Wine has ended.
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" stage "$prefix" --wine "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
+        "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
-    else
-        printf 'XP Explorer additions: up to date\n'
     fi
 elif [[ $shell == win7 ]]; then
     step 'Windows 7 files'
@@ -864,6 +985,7 @@ elif [[ $shell == win7 ]]; then
 
     step 'Windows 7 shell prefix'
     prefix=$local/prefix-win7
+    leave_settings
     if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$wine" \
             >> "$local/prefix-win7.log" 2>&1 ||
@@ -904,6 +1026,7 @@ elif [[ $shell == win2k ]]; then
 
     step 'Windows 2000 shell prefix'
     prefix=$local/prefix-win2k
+    leave_settings
     if [[ -f $prefix/win2k-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
@@ -938,6 +1061,7 @@ else
 
     step 'ReactOS shell prefix'
     prefix=$local/prefix-reactos
+    leave_settings
     if [[ ! -f $prefix/reactos-shell.json ]]; then
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos create "$assets" "$prefix" \
@@ -957,6 +1081,20 @@ else
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the DPI failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
+    fi
+fi
+
+# The XP prefix's additions for the Wine to come, whichever shell this run is
+# for: the login applies them where this file is (session/supervisor.c).
+additions_wait=no
+if [[ -f $local/prefix/xp-shell.json ]]; then
+    new=$wine
+    [[ $wine_waits == no ]] || new=$wine_next/bin/wine
+    if "$w4w" extras "$local/prefix" --check "$new"; then
+        rm -f "$local/prefix/.additions-pending"
+    else
+        touch "$local/prefix/.additions-pending"
+        additions_wait=yes
     fi
 fi
 
@@ -1113,3 +1251,10 @@ elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+# Last, so that it is not missed
+if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+    printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes ]] || echo ' to the XP shell')"
+    [[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out; the update finishes at the next login.\n'
+    printf 'That login shows its welcome screen for a minute or more, several minutes on a slow machine.\n'
+    printf 'Please wait, and do not turn the computer off. Later logins are as fast as before.\n'
+fi

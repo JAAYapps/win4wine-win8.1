@@ -105,6 +105,8 @@ compile "$out/windows-folder-comctl32-test.exe" -municode \
     "$root/tests/windows-folder-comctl32.c" "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
 compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
+compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
+    "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/ncm-frames-test.exe" -municode "$root/tests/ncm-frames.c" -luser32
 compile "$out/desktop-listview-test.exe" "$root/tests/desktop-listview.c" -luser32
@@ -148,12 +150,35 @@ compile "$out/ole-clipboard-thread-test.exe" "$root/tests/ole-clipboard-thread.c
 compile "$out/uniscribe-thread-test.exe" "$root/tests/uniscribe-thread.c" -lusp10 -lgdi32
 compile "$out/transparent-shrink-test.exe" -municode "$root/tests/transparent-shrink.c" -lmsimg32 -lgdi32
 compile "$out/transparent-blt-targets-test.exe" "$root/tests/transparent-blt-targets.c" -lgdi32 -luser32
+compile "$out/cursor-while-drawing-test.exe" "$root/tests/cursor-while-drawing.c" -lgdi32 -luser32
+compile "$out/registry-saved-test.exe" "$root/tests/registry-saved.c" -ladvapi32
+compile "$out/find-file-names-test.exe" "$root/tests/find-file-names.c"
+compile "$out/com-server-start-test.exe" "$root/tests/com-server-start.c" -lole32 -luuid -ladvapi32
+compile "$out/shell-counters-test.exe" "$root/tests/shell-counters.c"
+compile "$out/suspend-while-calling-test.exe" "$root/tests/suspend-while-calling.c"
 compile "$out/visible-region-changes-test.exe" "$root/tests/visible-region-changes.c" -lgdi32 -luser32
 
 compile "$out/nonclient-theme-test.exe" -municode "$root/tests/nonclient-theme.c" -luxtheme -lgdi32
 
 compile "$out/print-jobs-test.exe" "$root/tests/print-jobs.c" -lwinspool
 compile "$out/print-changes-test.exe" "$root/tests/print-changes.c" -lwinspool
+compile "$out/print-list-test.exe" "$root/tests/print-list.c"
+compile "$out/scroll-bar-repaint-test.exe" "$root/tests/scroll-bar-repaint.c" -lgdi32 -luser32
+compile "$out/mui-file-of-module-test.exe" "$root/tests/mui-file-of-module.c" -luser32
+compile "$out/time-zone-lookup-test.exe" "$root/tests/time-zone-lookup.c"
+compile "$out/callback-context-test.exe" -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
+compile "$out/handle-groups-test.exe" "$root/tests/handle-groups.c" -luser32
+compile "$out/metrics-cache-test.exe" "$root/tests/metrics-cache.c" -municode -lgdi32 -luser32
+compile "$out/font-cache-test.exe" "$root/tests/font-cache.c" -municode -lgdi32 -luser32
+compile "$out/caption-change-test.exe" "$root/tests/caption-change.c" -lgdi32 -luser32
+compile "$out/task-titles-test.exe" "$root/tests/task-titles.c" -municode -luser32
+compile "$out/console-frame-test.exe" "$root/tests/console-frame.c" -municode -lgdi32 -luser32
+compile "$out/window-order-test.exe" "$root/tests/window-order.c" -luser32
+compile "$out/paint-visible-test.exe" "$root/tests/paint-visible.c" -lgdi32 -luser32
+compile "$out/registry-values-list-test.exe" "$root/tests/registry-values-list.c"
+compile "$out/dll-overrides-change-test.exe" "$root/tests/dll-overrides-change.c"
+compile "$out/theme-parts-test.exe" "$root/tests/theme-parts.c" -luxtheme -lgdi32 -luser32
+compile "$out/theme-file-class-test.exe" "$root/tests/theme-file-class.c" -luxtheme -lgdi32 -luser32
 
 # Synthetic strings exercise the source parser without reading theme assets.
 python3 "$root/tests/font_parser.py"
