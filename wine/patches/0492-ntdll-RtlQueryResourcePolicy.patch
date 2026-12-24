@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Add RtlQueryResourcePolicy
+
+Purpose: Windows 8.1's ExplorerFrame.dll imports ntdll.RtlQueryResourcePolicy
+(winedump import table) and explorer.exe calls it on its main thread while it
+builds the desktop. Wine did not export it ("unimplemented function
+ntdll.dll.RtlQueryResourcePolicy, aborting", run 104).
+Arguments (scratch log in this function, run 105): (0, 0, pointer to a
+4-byte stack buffer, 4).
+Windows behavior (probe program on real Windows 8.1, build 9600, buffer
+pre-filled with 0xaa; probes/respolicy, win81.txt):
+ - class 0 and class 1: STATUS_SUCCESS, the ULONG 20; class 2: the ULONG 10.
+ - class 3, 4, 100, 4294967295: STATUS_INVALID_INFO_CLASS.
+ - second argument not 0: STATUS_INVALID_PARAMETER (checked first).
+ - NULL buffer: STATUS_INVALID_PARAMETER (checked before the class).
+ - size other than 4 (0, 1, 2, 3, 8, 16): STATUS_INVALID_PARAMETER for
+   classes 0 to 2 (checked after the class).
+ - the buffer is not touched on failure.
+Change: that function; it is undocumented, so the meaning of the values is
+not known, only that 8.1 returns them. Under Wine the probe prints the same
+output as on 8.1, line for line.
+---
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -969,6 +969,7 @@
+ @ stub RtlQueryPropertyNames
+ @ stub RtlQueryPropertySet
+ @ stdcall RtlQueryRegistryValues(long ptr ptr ptr ptr)
++@ stdcall RtlQueryResourcePolicy(long long ptr long)
+ @ stdcall RtlQueryRegistryValuesEx(long ptr ptr ptr ptr) RtlQueryRegistryValues
+ @ stub RtlQuerySecurityObject
+ @ stub RtlQueryTagHeap
+--- a/dlls/ntdll/rtl.c
++++ b/dlls/ntdll/rtl.c
+@@ -1695,3 +1695,22 @@
+     if (ret_size) *ret_size = 0;
+     return STATUS_INVALID_HANDLE;
+ }
++
++/******************************************************************************
++ *      RtlQueryResourcePolicy   (NTDLL.@)
++ *
++ * Undocumented. Behavior from a probe on Windows 8.1: classes 0 and 1 give
++ * 20, class 2 gives 10, as one ULONG.
++ */
++NTSTATUS WINAPI RtlQueryResourcePolicy( ULONG class, ULONG flags, void *buffer, ULONG size )
++{
++    static const ULONG values[] = { 20, 20, 10 };
++
++    TRACE( "%lu, %#lx, %p, %lu\n", class, flags, buffer, size );
++
++    if (flags || !buffer) return STATUS_INVALID_PARAMETER;
++    if (class >= ARRAY_SIZE(values)) return STATUS_INVALID_INFO_CLASS;
++    if (size != sizeof(ULONG)) return STATUS_INVALID_PARAMETER;
++    *(ULONG *)buffer = values[class];
++    return STATUS_SUCCESS;
++}

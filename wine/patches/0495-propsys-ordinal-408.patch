@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Add ordinal 408 for 64-bit as a semi-stub
+
+Purpose: Windows 8.1's ExplorerFrame.dll imports propsys ordinal 408 by
+number (winedump import table). explorer.exe calls it while building the
+desktop view, right after PSGetPropertyDescriptionListFromString (run 114:
+"Call ... to unimplemented function propsys.dll.408, aborting").
+Arguments (scratch log in Wine's propsys, run 115): (0, NULL,
+&{75bd59aa-f23b-4963-aba4-0b355752a91b}, a pointer holding NULL, ...).
+Windows behavior: Windows 8.1's propsys.dll exports ordinal 408 with no name
+(export table, winedump). Probe programs on real Windows 8.1, build 9600,
+64-bit (probes/ps408, win81.txt and win81-v2.txt):
+ - (any first argument, NULL, IID {75bd59aa-...} or IUnknown, &p) returns 0
+   and writes a new object to p, a different one on each call. The object
+   answers QueryInterface for IUnknown and {75bd59aa-...} with the same
+   pointer and E_NOINTERFACE (0x80004002) for IPropertyDescriptionList,
+   IPropertyDescription, IPropertyStore, IPropertyStoreCache,
+   IPropertySystem, IPersist, IObjectWithSite, IDispatch and a made-up IID;
+ - an IID the object does not answer returns E_NOINTERFACE, p untouched;
+ - a non-NULL second argument returns E_OUTOFMEMORY (0x8007000e), p NULL,
+   and makes no calls on it;
+ - a NULL fourth argument crashes the probe.
+Change: on 64-bit, ordinal 408 sets *out to NULL and returns E_NOTIMPL
+(E_OUTOFMEMORY for a non-NULL second argument, E_POINTER for a NULL fourth
+argument instead of crashing). The object's methods are not known, so no
+object is returned; explorer carries on when the call fails (runs 115
+and 116). On 32-bit it stays a stub, since its stdcall argument count is
+not known.
+---
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -6,7 +6,8 @@
+ 405 stub @
+ 406 stub @
+ 407 stub @
+-408 stub @
++408 stdcall -arch=win64 -noname PropsysOrdinal408(long ptr ptr ptr)
++408 stub -arch=win32 -noname PropsysOrdinal408
+ 409 stub @
+ 410 stub @
+ 411 stub @
+@@ -222,4 +223,4 @@
+ @ stub VariantToUInt64
+ @ stub VariantToUInt64Array
+ @ stub VariantToUInt64ArrayAlloc
+-@ stub VariantToUInt64WithDefault
++@ stub VariantToUInt64WithDefault
+\ No newline at end of file
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -1045,4 +1045,23 @@
+     }
+ 
+     return TYPE_E_ELEMENTNOTFOUND;
+-}
+\ No newline at end of file
++}
++
++#ifdef _WIN64
++/**********************************************************************
++ *      PropsysOrdinal408                                  (PROPSYS.408)
++ *
++ * Undocumented and unnamed. On Windows 8.1 (64-bit) it creates a new object
++ * each call that answers IUnknown and {75bd59aa-f23b-4963-aba4-0b355752a91b}
++ * only; with a non-NULL second argument it fails with E_OUTOFMEMORY. The
++ * object's methods are not known, so this fails instead of returning one.
++ */
++HRESULT WINAPI PropsysOrdinal408(DWORD unknown, IUnknown *outer, REFIID riid, void **out)
++{
++    FIXME("%#lx, %p, %s, %p: semi-stub\n", unknown, outer, debugstr_guid(riid), out);
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (outer) return E_OUTOFMEMORY;
++    return E_NOTIMPL;
++}
++#endif

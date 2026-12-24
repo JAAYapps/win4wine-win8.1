@@ -1,0 +1,88 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Implement GetUserColorPreference and GetColorFromPreference
+
+Purpose: with Windows 8.1's twinui.dll (scratch prefix), explorer.exe's
+taskbar thread calls uxtheme GetUserColorPreference (ordinal 120) and hits
+Wine's stub (Wine log, +seh, run 78: EXCEPTION_WINE_STUB
+uxtheme.dll.GetUserColorPreference). 8.1's uxtheme.dll exports both
+functions by name as ordinals 120 and 121 (winedump export table).
+Arguments (scratch logging stubs in Wine, run 79): explorer calls
+120(buffer, 0) and then 121(same buffer, n, 0, 1), with n = 64, 0, 279
+and others, ten pairs in all.
+Windows behavior (probe program on real Windows 8.1, build 9600;
+probes/ucolor, win81.txt and win81-accent-tests.txt):
+ - 120 returns S_OK with force 0 or 1 and writes exactly 8 bytes: two
+   colors with 255 in the top byte. Its last error is 0.
+ - Process Monitor (procmon/probe-ucolor*.csv): 120 opens HKCU, then HKLM
+   Software\Microsoft\Windows\CurrentVersion\Explorer\Accent (values
+   StartColor, ColorSet_Version3) and the Personalization policy keys.
+   With no Accent key it gives built-in defaults; ColorSet_Version3 picks
+   other built-in colors (999 gives the defaults again).
+ - 121 returns a 32-bit color for each type 0..993 and the same value from
+   994 on; types 0, 1, 2 follow the first preference color and type 3
+   follows the second (changing one color of the buffer changes only
+   those). Arguments 3 and 4 made no difference on this machine.
+Change: 120 fills the two colors from GetSysColor(COLOR_DESKTOP) and
+GetSysColor(COLOR_HIGHLIGHT) with 255 alpha, since Wine has no Accent key
+or color sets; the byte order inside a color is a guess (COLORREF with an
+alpha byte). 121 returns the second color for type 3 and the first for
+every other type, with a FIXME once for types above 3. Windows' palette
+of color types is not copied. Not the same as 8.1: the colors, every type
+above 3, and 120 leaves the last error alone.
+---
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -2222,3 +2222,40 @@
+     TRACE("(%d, %d)\n", arg1, arg2);
+     return 100;
+ }
++
++/**********************************************************************
++ *      GetUserColorPreference                            (UXTHEME.120)
++ *
++ * Undocumented. Fills two colors (8 bytes) and returns S_OK. Windows 8.1
++ * takes them from the Accent key and its color sets; with no Accent key it
++ * uses built-in defaults. Wine has no Accent key or color sets, so it
++ * answers with system colors.
++ */
++HRESULT WINAPI GetUserColorPreference(DWORD *pref, BOOL force_reload)
++{
++    TRACE("(%p, %d)\n", pref, force_reload);
++
++    pref[0] = 0xff000000 | GetSysColor(COLOR_DESKTOP);
++    pref[1] = 0xff000000 | GetSysColor(COLOR_HIGHLIGHT);
++    return S_OK;
++}
++
++/**********************************************************************
++ *      GetColorFromPreference                            (UXTHEME.121)
++ *
++ * Undocumented. Returns one color of the immersive palette built from the
++ * two colors of GetUserColorPreference. Windows 8.1 has hundreds of color
++ * types; Wine only returns the two preference colors.
++ */
++DWORD WINAPI GetColorFromPreference(const DWORD *pref, DWORD type, BOOL no_high_contrast, DWORD mode)
++{
++    TRACE("(%p, %lu, %d, %lu)\n", pref, type, no_high_contrast, mode);
++
++    if (type == 3) return pref[1];
++    if (type > 3)
++    {
++        static LONG once;
++        if (!InterlockedExchange(&once, 1)) FIXME("color type %lu not supported\n", type);
++    }
++    return pref[0];
++}
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -58,8 +58,8 @@
+ 98 stdcall GetImmersiveUserColorSetPreference(long long)
+ 106 stub @
+ 118 stub @
+-120 stub GetUserColorPreference
+-121 stub GetColorFromPreference
++120 stdcall GetUserColorPreference(ptr long)
++121 stdcall GetColorFromPreference(ptr long long long)
+ 122 stub @
+ 
+ # Standard functions

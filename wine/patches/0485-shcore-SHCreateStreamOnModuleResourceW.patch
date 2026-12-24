@@ -1,0 +1,74 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Implement ordinal 109 (SHCreateStreamOnModuleResourceW)
+
+Purpose: with Windows 8.1's twinui.dll (scratch prefix), explorer.exe's
+taskbar thread calls shcore ordinal 109 and hits Wine's stub (Wine log,
++seh, run 76: EXCEPTION_WINE_STUB shcore.dll.SHCreateStreamOnModuleResourceW).
+twinui.dll and Windows.UI.Immersive.dll import shcore ordinal 109 by number;
+8.1's shcore.dll exports 109 without a name (winedump import and export
+tables). The name is the one in Wine's shcore.spec.
+Arguments (scratch logging stub in Wine, run 77): twinui.dll's module
+handle, resource id 11717 as MAKEINTRESOURCE, the type L"Image", and a
+pointer to a NULL pointer: (HMODULE, name, type, IStream **).
+Windows behavior (probe program on real Windows 8.1, build 9600, calling
+ordinal 109 on its own resources; probes/streamres, win81.txt):
+ - found: S_OK and a stream: Stat type 2 (STGTY_STREAM), size = resource
+   size, grfMode 2 (STGM_READWRITE); Read gives the resource bytes; Write
+   works and does not change the resource (the stream holds a copy);
+   SetSize works.
+ - works for a numeric id, a string name, "#101", RT_RCDATA, a type in
+   other letter case, and a NULL module (the exe's resources).
+ - missing name: 0x80070716 (HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND));
+   missing type: 0x80070715 (HRESULT_FROM_WIN32(ERROR_RESOURCE_TYPE_NOT_FOUND));
+   the out pointer is set to NULL in both cases.
+ - a NULL out pointer crashes (0xC0000005).
+Change: FindResourceW, LoadResource and LockResource, then
+SHCreateMemStream on the bytes; *out is set to NULL first and the last
+error becomes the HRESULT on failure. Under Wine the same probe gives the
+same lines, except that IStream_Clone on the stream returns E_NOTIMPL
+(Wine's memory stream has no Clone; 8.1's stream clones) and the NULL
+out pointer crash exits with a different code.
+---
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -882,6 +882,29 @@
+     return stream ? &stream->IStream_iface : NULL;
+ }
+ 
++/*************************************************************************
++ * SHCreateStreamOnModuleResourceW   [SHCORE.109]
++ *
++ * Create a memory stream holding a copy of a module resource.
++ */
++HRESULT WINAPI SHCreateStreamOnModuleResourceW(HMODULE module, const WCHAR *name, const WCHAR *type,
++        IStream **stream)
++{
++    const BYTE *data;
++    HGLOBAL mem;
++    HRSRC res;
++
++    TRACE("%p, %s, %s, %p.\n", module, debugstr_w(name), debugstr_w(type), stream);
++
++    *stream = NULL;
++    if (!(res = FindResourceW(module, name, type)) || !(mem = LoadResource(module, res))
++            || !(data = LockResource(mem)))
++        return HRESULT_FROM_WIN32(GetLastError());
++    if (!(*stream = SHCreateMemStream(data, SizeofResource(module, res))))
++        return E_OUTOFMEMORY;
++    return S_OK;
++}
++
+ static ULONG WINAPI filestream_Release(IStream *iface)
+ {
+     struct shstream *stream = impl_from_IStream(iface);
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -105,7 +105,7 @@
+ 106 stub -noname StreamCopyTo
+ 107 stub -noname IStream_ReadStrLong
+ 108 stub -noname IStream_WriteStrLong
+-109 stub -noname SHCreateStreamOnModuleResourceW
++109 stdcall -noname SHCreateStreamOnModuleResourceW(long wstr wstr ptr)
+ 110 stub -noname SHCreateStreamOnDllResourceW
+ 111 stub -noname CreateWritableSharedMemoryStream
+ 115 stub -noname CreateRandomAccessStreamOnFileWithOptions

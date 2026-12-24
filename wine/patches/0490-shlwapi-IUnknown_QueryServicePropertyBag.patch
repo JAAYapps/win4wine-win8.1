@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Implement IUnknown_QueryServicePropertyBag (ordinal 536)
+
+Purpose: Windows 8.1's explorer.exe (scratch prefix, run 102) calls
+IUnknown_QueryServicePropertyBag (documented on MSDN) on its main thread
+right after creating CLSID_ExplorerHostCreator, while it builds the
+desktop. Wine had it as a spec stub ("unimplemented function
+shlwapi.dll.IUnknown_QueryServicePropertyBag, aborting"), so explorer exited.
+Windows behavior (probe programs on real Windows 8.1, build 9600, using our
+own logging objects; probes/qspb, win81.txt and win81-v4.txt):
+ - It is exported by ordinal 536 only; GetProcAddress by name fails.
+ - NULL object, or an object without IServiceProvider: E_NOTIMPL, the out
+   pointer is not touched.
+ - Otherwise it asks the object for IServiceProvider and calls
+   QueryService(SID_STopLevelBrowser {4C96BE40-...}, {DFBC7E30-F9E5-455F-
+   88F8-FA98C1E494CA}). A failing QueryService result (E_NOINTERFACE,
+   E_FAIL, 0x80070005) is returned as is, the out pointer not touched.
+ - On success it calls the 20th method (index 19) of the returned object
+   with (flags, riid, out), unchanged, and returns its result (S_OK, E_FAIL,
+   0x80070002 tested); flags 0, 1, 2, 5, 9, 10 and 2147483653 are all
+   passed through. The service object and the provider are released
+   (reference counts back to 1 and 1).
+Change: that sequence. The {DFBC7E30-...} interface is not in the SDK
+headers, so only its method at index 19 is described, from the probe.
+Under Wine both probes print the same output as on 8.1, line for line.
+---
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -529,7 +529,7 @@
+ 533 stub -noname SHGetPerScreenResName
+ 534 stdcall -noname SHPropertyBag_ReadBOOL(ptr wstr ptr)
+ 535 stdcall -noname SHPropertyBag_Delete(ptr wstr)
+-536 stub -noname IUnknown_QueryServicePropertyBag
++536 stdcall -noname IUnknown_QueryServicePropertyBag(ptr long ptr ptr)
+ 537 stub -noname SHBoolSystemParametersInfo
+ 538 stdcall -noname IUnknown_QueryServiceForWebBrowserApp(ptr ptr ptr)
+ 539 stub -noname IUnknown_ShowBrowserBar
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -5154,3 +5154,43 @@
+ {
+     return QuerySourceCreateFromKeyEx(root, subkey, reserved, 0, riid, out);
+ }
++
++/* The browser service of SID_STopLevelBrowser. Its interface is not in the
++ * SDK headers; a probe on Windows 8.1 shows IUnknown_QueryServicePropertyBag
++ * calling the 20th method (index 19) with (flags, riid, out). */
++static const GUID IID_browser_service = {0xdfbc7e30,0xf9e5,0x455f,{0x88,0xf8,0xfa,0x98,0xc1,0xe4,0x94,0xca}};
++
++struct browser_service_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)(IUnknown *iface, REFIID riid, void **out);
++    ULONG (WINAPI *AddRef)(IUnknown *iface);
++    ULONG (WINAPI *Release)(IUnknown *iface);
++    void *methods3to18[16];
++    HRESULT (WINAPI *GetPropertyBag)(IUnknown *iface, DWORD flags, REFIID riid, void **out);
++};
++
++/*************************************************************************
++ *      @	[SHLWAPI.536]
++ *
++ * Get a property bag from the top level browser of a site.
++ */
++HRESULT WINAPI IUnknown_QueryServicePropertyBag(IUnknown *site, DWORD flags, REFIID riid, void **out)
++{
++    IServiceProvider *provider;
++    IUnknown *service;
++    HRESULT hr;
++
++    TRACE("(%p, %#lx, %s, %p)\n", site, flags, debugstr_guid(riid), out);
++
++    if (!site || FAILED(IUnknown_QueryInterface(site, &IID_IServiceProvider, (void **)&provider)))
++        return E_NOTIMPL;
++
++    hr = IServiceProvider_QueryService(provider, &SID_STopLevelBrowser, &IID_browser_service, (void **)&service);
++    IServiceProvider_Release(provider);
++    if (FAILED(hr))
++        return hr;
++
++    hr = ((const struct browser_service_vtbl *)service->lpVtbl)->GetPropertyBag(service, flags, riid, out);
++    IUnknown_Release(service);
++    return hr;
++}

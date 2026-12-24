@@ -1,0 +1,93 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Implement ordinal 141 (IUnknown_RemoveBackReferences)
+
+Purpose: Windows 8.1's shell32.dll, propsys.dll, twinui.dll, authui.dll,
+SettingsHandlers.dll, SettingSyncPolicy.dll and StructuredQuery.dll import
+SHCORE.dll ordinal 141 by number (import tables, winedump). Wine only had a
+stub, so a test program comparing the Desktop's ID lists with Windows 8.1's
+shell32 under Wine (probes/pidlcmp) stopped with "unimplemented function
+shcore.dll.IUnknown_RemoveBackReferences".
+Windows behavior: probe program on real Windows 8.1, build 9600, 64-bit
+(probes/shcore141, win81.txt), with our own logging object:
+ - an object without IObjectWithBackReferences: one QueryInterface for
+   IObjectWithBackReferences {321a6a6a-d61f-4bf3-97ae-14be2986bb36}, which
+   fails; returns that error, E_NOINTERFACE (0x80004002, -2147467262);
+ - an object with it: QueryInterface, then RemoveBackReferences, then one
+   Release; returns what RemoveBackReferences returned (the probe returns
+   E_FAIL on purpose, and that comes back);
+ - NULL: returns E_FAIL (0x80004005, -2147467259).
+IObjectWithBackReferences and its one method, RemoveBackReferences, are
+documented on MSDN (shobjidl.h).
+Change: adds IObjectWithBackReferences to include/shobjidl.idl and
+implements ordinal 141 as above. With it, Wine's output of the probe is the
+same as Windows 8.1's, line for line (wine.txt).
+---
+--- a/include/shobjidl.idl	2026-12-24 13:55:37.329413029 -0500
++++ b/include/shobjidl.idl	2026-12-24 13:55:37.496336215 -0500
+@@ -359,6 +359,19 @@
+ /*****************************************************************************
+  * IShellItem interface
+  */
++/*****************************************************************************
++ * IObjectWithBackReferences interface
++ */
++[
++    object,
++    uuid(321a6a6a-d61f-4bf3-97ae-14be2986bb36),
++    pointer_default(unique)
++]
++interface IObjectWithBackReferences : IUnknown
++{
++    HRESULT RemoveBackReferences();
++}
++
+ [
+     object,
+     uuid(43826d1e-e718-42ee-bc55-a1e261c37bfe),
+--- a/dlls/shcore/shcore.spec	2026-12-24 13:55:37.233533755 -0500
++++ b/dlls/shcore/shcore.spec	2026-12-24 13:55:37.574338579 -0500
+@@ -124,7 +124,7 @@
+ 132 stdcall -noname SHGlobalCounterDecrement(long)
+ 133 stub -noname SHGlobalCounterSetValue
+ 140 stdcall -noname IUnknown_ProfferService(ptr ptr ptr ptr)
+-141 stub -noname IUnknown_RemoveBackReferences
++141 stdcall -noname IUnknown_RemoveBackReferences(ptr)
+ 142 stdcall -noname IUnknown_GetClassID(ptr ptr)
+ 143 stdcall -noname StrRetToStrW(ptr ptr ptr)
+ 144 stdcall -noname StrRetToBSTR(ptr ptr ptr)
+--- a/dlls/shcore/main.c	2026-12-24 13:55:37.137918153 -0500
++++ b/dlls/shcore/main.c	2026-12-24 13:55:37.607339580 -0500
+@@ -221,6 +221,33 @@
+     }
+ }
+ 
++/*************************************************************************
++ * IUnknown_RemoveBackReferences        [SHCORE.141]
++ *
++ * Asks an object to drop its back references through its
++ * IObjectWithBackReferences interface.
++ *
++ * RETURNS
++ *  E_FAIL if obj is NULL, the QueryInterface error if obj has no
++ *  IObjectWithBackReferences, otherwise what RemoveBackReferences returns.
++ */
++HRESULT WINAPI IUnknown_RemoveBackReferences(IUnknown *obj)
++{
++    IObjectWithBackReferences *backrefs;
++    HRESULT hr;
++
++    TRACE("(%p)\n", obj);
++
++    if (!obj) return E_FAIL;
++
++    hr = IUnknown_QueryInterface(obj, &IID_IObjectWithBackReferences, (void **)&backrefs);
++    if (FAILED(hr)) return hr;
++
++    hr = IObjectWithBackReferences_RemoveBackReferences(backrefs);
++    IObjectWithBackReferences_Release(backrefs);
++    return hr;
++}
++
+ HRESULT WINAPI IUnknown_SetSite(IUnknown *obj, IUnknown *site)
+ {
+     IInternetSecurityManager *sec_manager;

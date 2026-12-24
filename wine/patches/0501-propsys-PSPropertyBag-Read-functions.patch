@@ -1,0 +1,367 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Implement the PSPropertyBag_Read functions shell32 uses
+
+Purpose: after PSPropertyBag_ReadDWORD, Windows 8.1's shell32.dll goes on to
+PSPropertyBag_ReadBSTR when it sets up the user files folder's delegate folder
+(probes/kfspin mode 43 #5 and #0, mode 42 Music and Pictures stopped with
+"Unimplemented function PROPSYS.dll.PSPropertyBag_ReadBSTR"). Its import table
+(winedump) lists ten Read functions besides ReadDWORD: ReadBOOL, ReadBSTR,
+ReadGUID, ReadInt, ReadLONG, ReadPropertyKey, ReadStr, ReadStrAlloc, ReadStream
+and ReadUnknown. This adds all ten.
+Windows behavior: the functions are documented on MSDN (propsys.h). A probe
+program with a property bag of our own on real Windows 8.1, build 9600, 64-bit
+(probes/pbread, win81-<function>.txt) gives each function the same 39 answers
+(387 calls in all); three answers are left out where Windows 8.1 itself
+crashes or the probe's object was not real (a NULL VT_UNKNOWN for ReadStream
+and ReadUnknown, a NULL BSTR for ReadStr, a VT_DISPATCH for all). Every
+function calls IPropertyBag::Read with a NULL error log, and returns Read's
+error when Read fails. Then:
+ - ReadBOOL: Read with VT_BOOL; VariantChangeType to VT_BOOL, value 1 or 0
+   (I4 5 gives 1, "true" gives 1, "False" gives 0, "yes" gives
+   DISP_E_TYPEMISMATCH); a NULL BSTR gives E_INVALIDARG.
+ - ReadInt and ReadLONG (same answers): Read with VT_I4; like ReadDWORD, text
+   is read as a decimal or 0x number ("0x10" gives 16, "12abc" gives 12, "1.5"
+   gives 1), anything else goes through VariantChangeType (I8 4294967296 gives
+   DISP_E_OVERFLOW, "true" gives DISP_E_TYPEMISMATCH).
+ - ReadBSTR: Read with VT_BSTR; a BSTR comes back as it is (a NULL one too),
+   anything else through VariantChangeType to VT_BSTR (BOOL true gives "-1");
+   NULL on failure.
+ - ReadStrAlloc: as ReadBSTR, copied with CoTaskMemAlloc; a NULL BSTR gives
+   E_INVALIDARG; NULL on failure.
+ - ReadStr: as ReadBSTR, copied and cut to the buffer with S_OK (3 characters
+   for "hello" gives "he"); every failure gives E_FAIL and an empty buffer.
+ - ReadGUID: Read with VT_EMPTY; a "{...}" BSTR is parsed and anything after
+   its 38 characters is ignored ("{F29F85E0-...} 2" works); other text gives
+   E_FAIL; a 16-byte VT_ARRAY|VT_UI1 is copied; other types give E_INVALIDARG;
+   the GUID is left alone on failure.
+ - ReadPropertyKey: the key is cleared, then "<name>:FMTID" is read as with
+   ReadGUID and "<name>:PID" as with ReadDWORD; any failure clears the key.
+ - ReadStream and ReadUnknown: Read with VT_UNKNOWN; anything but VT_UNKNOWN
+   gives DISP_E_TYPEMISMATCH with the pointer left alone; otherwise
+   QueryInterface for IID_IStream or the given IID (E_NOINTERFACE gives NULL).
+Change: implements the ten functions that way, moves ReadDWORD onto the shared
+number helper, and declares them in propsys.idl. Under Wine
+(wine-<function>.txt) all ten outputs are the same as Windows 8.1's, and
+ReadDWORD's 42 answers (probes/pbreaddword) still match. Wine's own
+VariantChangeType and SHStrDupW differ from Windows 8.1 for a NULL BSTR, so
+those three cases are handled before calling them. A NULL VT_UNKNOWN, which
+crashes Windows 8.1, gives E_NOINTERFACE here.
+---
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -104,7 +104,17 @@
+ @ stdcall PSGetPropertySystem(ptr ptr)
+ @ stub PSGetPropertyValue
+ @ stub PSLookupPropertyHandlerCLSID
++@ stdcall PSPropertyBag_ReadBOOL(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadBSTR(ptr wstr ptr)
+ @ stdcall PSPropertyBag_ReadDWORD(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadGUID(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadInt(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadLONG(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadPropertyKey(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadStr(ptr wstr ptr long)
++@ stdcall PSPropertyBag_ReadStrAlloc(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadStream(ptr wstr ptr)
++@ stdcall PSPropertyBag_ReadUnknown(ptr wstr ptr ptr)
+ @ stdcall PSPropertyKeyFromString(wstr ptr)
+ @ stdcall PSRefreshPropertySchema()
+ @ stdcall PSRegisterPropertySchema(wstr)
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -1048,24 +1048,27 @@
+     return TYPE_E_ELEMENTNOTFOUND;
+ }
+ 
+-/**********************************************************************
+- *      PSPropertyBag_ReadDWORD                            (PROPSYS.@)
+- */
+-HRESULT WINAPI PSPropertyBag_ReadDWORD(IPropertyBag *bag, LPCWSTR name, DWORD *value)
++/* Asks the bag for one value; the VARIANT starts out as the given type. */
++static HRESULT propbag_read(IPropertyBag *bag, LPCWSTR name, VARTYPE vt, VARIANT *var)
++{
++    VariantInit(var);
++    V_VT(var) = vt;
++    if (vt == VT_BSTR) V_BSTR(var) = NULL;
++    else if (vt == VT_UNKNOWN) V_UNKNOWN(var) = NULL;
++    else V_UI4(var) = 0;
++    return IPropertyBag_Read(bag, name, var, NULL);
++}
++
++/* VT_I4 or VT_UI4: text is read as a decimal or 0x number first (low 32 bits
++ * kept); anything else goes through VariantChangeType. */
++static HRESULT propbag_read_number(IPropertyBag *bag, LPCWSTR name, VARTYPE vt, DWORD *value)
+ {
+     VARIANT var, dst;
+     LONGLONG num;
+     HRESULT hr;
+ 
+-    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
+-
+-    VariantInit(&var);
+-    V_VT(&var) = VT_UI4;
+-    V_UI4(&var) = 0;
+-    hr = IPropertyBag_Read(bag, name, &var, NULL);
+-    if (FAILED(hr)) return hr;
++    if (FAILED(hr = propbag_read(bag, name, vt, &var))) return hr;
+ 
+-    /* Text is read as a decimal or 0x number first; the low 32 bits are kept. */
+     if (V_VT(&var) == VT_BSTR && V_BSTR(&var) && StrToInt64ExW(V_BSTR(&var), STIF_SUPPORT_HEX, &num))
+     {
+         *value = (DWORD)num;
+@@ -1074,12 +1077,234 @@
+     }
+ 
+     VariantInit(&dst);
+-    hr = VariantChangeType(&dst, &var, 0, VT_UI4);
++    hr = VariantChangeType(&dst, &var, 0, vt);
+     VariantClear(&var);
+     if (SUCCEEDED(hr)) *value = V_UI4(&dst);
+     return hr;
+ }
+ 
++static HRESULT propbag_read_guid(IPropertyBag *bag, LPCWSTR name, GUID *value)
++{
++    WCHAR str[39];
++    VARIANT var;
++    GUID guid;
++    void *data;
++    HRESULT hr;
++
++    if (FAILED(hr = propbag_read(bag, name, VT_EMPTY, &var))) return hr;
++
++    if (V_VT(&var) == VT_BSTR)
++    {
++        /* "{...}" form; anything after the 38 characters is ignored. */
++        hr = E_FAIL;
++        if (V_BSTR(&var) && lstrlenW(V_BSTR(&var)) >= 38)
++        {
++            memcpy(str, V_BSTR(&var), 38 * sizeof(WCHAR));
++            str[38] = 0;
++            if (str[0] == '{' && SUCCEEDED(IIDFromString(str, &guid)))
++            {
++                *value = guid;
++                hr = S_OK;
++            }
++        }
++    }
++    else if (V_VT(&var) == (VT_ARRAY | VT_UI1) && V_ARRAY(&var) && SafeArrayGetDim(V_ARRAY(&var)) == 1
++             && V_ARRAY(&var)->rgsabound[0].cElements == sizeof(GUID)
++             && SUCCEEDED(SafeArrayAccessData(V_ARRAY(&var), &data)))
++    {
++        memcpy(value, data, sizeof(GUID));
++        SafeArrayUnaccessData(V_ARRAY(&var));
++        hr = S_OK;
++    }
++    else hr = E_INVALIDARG;
++
++    VariantClear(&var);
++    return hr;
++}
++
++static HRESULT propbag_read_bstr(IPropertyBag *bag, LPCWSTR name, BSTR *value)
++{
++    VARIANT var;
++    HRESULT hr;
++
++    *value = NULL;
++    if (FAILED(hr = propbag_read(bag, name, VT_BSTR, &var))) return hr;
++    /* a BSTR is handed back as it is, a NULL one too */
++    if (V_VT(&var) == VT_BSTR)
++    {
++        *value = V_BSTR(&var);
++        return S_OK;
++    }
++    hr = VariantChangeType(&var, &var, 0, VT_BSTR);
++    if (SUCCEEDED(hr)) *value = V_BSTR(&var);
++    else VariantClear(&var);
++    return hr;
++}
++
++static HRESULT propbag_read_unknown(IPropertyBag *bag, LPCWSTR name, REFIID riid, void **ppv)
++{
++    VARIANT var;
++    HRESULT hr;
++
++    if (FAILED(hr = propbag_read(bag, name, VT_UNKNOWN, &var))) return hr;
++    if (V_VT(&var) != VT_UNKNOWN)
++        hr = DISP_E_TYPEMISMATCH;
++    else if (!V_UNKNOWN(&var))
++    {
++        *ppv = NULL;
++        hr = E_NOINTERFACE;
++    }
++    else
++        hr = IUnknown_QueryInterface(V_UNKNOWN(&var), riid, ppv);
++    VariantClear(&var);
++    return hr;
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadBOOL                             (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadBOOL(IPropertyBag *bag, LPCWSTR name, BOOL *value)
++{
++    VARIANT var, dst;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++
++    if (FAILED(hr = propbag_read(bag, name, VT_BOOL, &var))) return hr;
++    if (V_VT(&var) == VT_BSTR && !V_BSTR(&var)) return E_INVALIDARG;
++    VariantInit(&dst);
++    hr = VariantChangeType(&dst, &var, 0, VT_BOOL);
++    VariantClear(&var);
++    if (SUCCEEDED(hr)) *value = V_BOOL(&dst) != VARIANT_FALSE;
++    return hr;
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadBSTR                             (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadBSTR(IPropertyBag *bag, LPCWSTR name, BSTR *value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_bstr(bag, name, value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadDWORD                            (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadDWORD(IPropertyBag *bag, LPCWSTR name, DWORD *value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_number(bag, name, VT_UI4, value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadGUID                             (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadGUID(IPropertyBag *bag, LPCWSTR name, GUID *value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_guid(bag, name, value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadInt                              (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadInt(IPropertyBag *bag, LPCWSTR name, INT *value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_number(bag, name, VT_I4, (DWORD *)value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadLONG                             (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadLONG(IPropertyBag *bag, LPCWSTR name, LONG *value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_number(bag, name, VT_I4, (DWORD *)value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadPropertyKey                      (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadPropertyKey(IPropertyBag *bag, LPCWSTR name, PROPERTYKEY *value)
++{
++    WCHAR *full;
++    size_t len;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++
++    memset(value, 0, sizeof(*value));
++    len = lstrlenW(name);
++    if (!(full = malloc((len + 7) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++
++    /* the two parts are separate values, "<name>:FMTID" and "<name>:PID" */
++    memcpy(full, name, len * sizeof(WCHAR));
++    lstrcpyW(full + len, L":FMTID");
++    hr = propbag_read_guid(bag, full, &value->fmtid);
++    if (SUCCEEDED(hr))
++    {
++        lstrcpyW(full + len, L":PID");
++        hr = propbag_read_number(bag, full, VT_UI4, &value->pid);
++    }
++    if (FAILED(hr)) memset(value, 0, sizeof(*value));
++    free(full);
++    return hr;
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadStr                              (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadStr(IPropertyBag *bag, LPCWSTR name, LPWSTR value, int count)
++{
++    BSTR str;
++
++    TRACE("%p, %s, %p, %d\n", bag, debugstr_w(name), value, count);
++
++    if (count > 0) *value = 0;
++    if (FAILED(propbag_read_bstr(bag, name, &str))) return E_FAIL;
++    if (count > 0) lstrcpynW(value, str ? str : L"", count);
++    SysFreeString(str);
++    return S_OK;
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadStrAlloc                         (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadStrAlloc(IPropertyBag *bag, LPCWSTR name, PWSTR *value)
++{
++    BSTR str;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++
++    *value = NULL;
++    if (FAILED(hr = propbag_read_bstr(bag, name, &str))) return hr;
++    if (!str) return E_INVALIDARG;
++    hr = SHStrDupW(str, value);
++    SysFreeString(str);
++    return hr;
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadStream                           (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadStream(IPropertyBag *bag, LPCWSTR name, IStream **value)
++{
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++    return propbag_read_unknown(bag, name, &IID_IStream, (void **)value);
++}
++
++/**********************************************************************
++ *      PSPropertyBag_ReadUnknown                          (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadUnknown(IPropertyBag *bag, LPCWSTR name, REFIID riid, void **ppv)
++{
++    TRACE("%p, %s, %s, %p\n", bag, debugstr_w(name), debugstr_guid(riid), ppv);
++    return propbag_read_unknown(bag, name, riid, ppv);
++}
++
+ #ifdef _WIN64
+ /**********************************************************************
+  *      PropsysOrdinal408                                  (PROPSYS.408)
+--- a/include/propsys.idl
++++ b/include/propsys.idl
+@@ -817,7 +817,17 @@
+ cpp_quote("PSSTDAPI PSRefreshPropertySchema(void);")
+ cpp_quote("PSSTDAPI PSRegisterPropertySchema(LPCWSTR);")
+ cpp_quote("PSSTDAPI PSUnregisterPropertySchema(LPCWSTR);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadBOOL(IPropertyBag*,LPCWSTR,BOOL*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadBSTR(IPropertyBag*,LPCWSTR,BSTR*);")
+ cpp_quote("PSSTDAPI PSPropertyBag_ReadDWORD(IPropertyBag*,LPCWSTR,DWORD*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadGUID(IPropertyBag*,LPCWSTR,GUID*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadInt(IPropertyBag*,LPCWSTR,INT*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadLONG(IPropertyBag*,LPCWSTR,LONG*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadPropertyKey(IPropertyBag*,LPCWSTR,PROPERTYKEY*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadStr(IPropertyBag*,LPCWSTR,LPWSTR,int);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadStrAlloc(IPropertyBag*,LPCWSTR,PWSTR*);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadStream(IPropertyBag*,LPCWSTR,IStream**);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadUnknown(IPropertyBag*,LPCWSTR,REFIID,void**);")
+ 
+ /* TODO: Add remainder of the C api here */
+ 

@@ -1,0 +1,223 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Implement SHCreatePropertyBagOnRegKey
+
+Purpose: Windows 8.1's shell code (explorer.exe in a scratch prefix, with
+8.1's twinapi.dll) calls SHCreatePropertyBagOnRegKey (documented on MSDN)
+right before a desktop-folder listing that never finishes. Wine's stub
+returned E_NOTIMPL (Wine log: "SHCreatePropertyBagOnRegKey ... STUB").
+Arguments (Wine trace plus a scratch log of the key path, run 92): the
+FolderDescriptions keys of Local AppData {F1B32785-...} and Desktop
+{B4BFCC3A-...}, subkey L"PropertyBag", mode 0 (STGM_READ), IID_IPropertyBag.
+In this prefix neither subkey exists.
+Windows behavior (probe program on real Windows 8.1, build 9600, on its own
+test key under HKCU; probes/regbag, win81.txt):
+ - missing subkey: STGM_READ, STGM_WRITE, STGM_READWRITE give 0x80070002
+   (HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) and *ppv = NULL; with
+   STGM_CREATE the subkey is created and a bag returned. A NULL subkey
+   uses the key itself.
+ - Read: REG_DWORD gives VT_UI4, REG_QWORD VT_UI8, REG_SZ VT_BSTR,
+   REG_EXPAND_SZ VT_BSTR with variables expanded; a requested VARTYPE is
+   converted (DWORD 42 as VT_BSTR "42", as VT_BOOL -1; "17" as VT_I4 17;
+   "hello" as VT_I4 fails with DISP_E_TYPEMISMATCH). REG_MULTI_SZ and
+   REG_BINARY give E_FAIL; a missing value 0x80070002.
+ - Write: E_ACCESSDENIED on a read-only bag; VT_I4, VT_UI4, VT_BOOL become
+   REG_DWORD; VT_BSTR and VT_I8 become REG_SZ; VT_EMPTY succeeds and
+   writes nothing.
+Change: a registry-backed IPropertyBag with those rules (conversions via
+VariantChangeType). Under Wine the same probe gives the same results except:
+IPropertyBag2 is not implemented (8.1 has it), and 8.1 stores strings with
+one extra terminating null character (size 12 for "text", Wine 10).
+A missing value also leaves the VARIANT empty (VT_EMPTY), whatever type was
+asked for: probes/pbag, win81.txt, 0x80070002 and vt 0 for the starting types
+VT_EMPTY, VT_UI4, VT_I4, VT_BSTR and VT_BOOL; under Wine (wine.txt) the same
+after this change.
+---
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -4330,13 +4330,183 @@
+  *  failure: error code
+  *
+  */
++struct reg_bag
++{
++    IPropertyBag IPropertyBag_iface;
++    LONG refcount;
++    HKEY key;
++    BOOL writable;
++};
++
++static inline struct reg_bag *impl_from_reg_bag( IPropertyBag *iface )
++{
++    return CONTAINING_RECORD( iface, struct reg_bag, IPropertyBag_iface );
++}
++
++static HRESULT WINAPI reg_bag_QueryInterface( IPropertyBag *iface, REFIID riid, void **obj )
++{
++    TRACE( "%p, %s, %p\n", iface, debugstr_guid(riid), obj );
++
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_IPropertyBag ))
++    {
++        *obj = iface;
++        IPropertyBag_AddRef( iface );
++        return S_OK;
++    }
++    FIXME( "interface %s not supported\n", debugstr_guid(riid) );
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI reg_bag_AddRef( IPropertyBag *iface )
++{
++    struct reg_bag *bag = impl_from_reg_bag( iface );
++    return InterlockedIncrement( &bag->refcount );
++}
++
++static ULONG WINAPI reg_bag_Release( IPropertyBag *iface )
++{
++    struct reg_bag *bag = impl_from_reg_bag( iface );
++    ULONG refcount = InterlockedDecrement( &bag->refcount );
++
++    if (!refcount)
++    {
++        RegCloseKey( bag->key );
++        free( bag );
++    }
++    return refcount;
++}
++
++static HRESULT WINAPI reg_bag_Read( IPropertyBag *iface, LPCOLESTR name, VARIANT *var, IErrorLog *log )
++{
++    struct reg_bag *bag = impl_from_reg_bag( iface );
++    DWORD type, size = 0;
++    VARTYPE want = V_VT(var);
++    HRESULT hr = S_OK;
++    WCHAR *str;
++    LONG ret;
++
++    TRACE( "%p, %s, %p, %p\n", iface, debugstr_w(name), var, log );
++
++    if ((ret = RegQueryValueExW( bag->key, name, NULL, &type, NULL, &size )))
++    {
++        V_VT(var) = VT_EMPTY;
++        return HRESULT_FROM_WIN32( ret );
++    }
++
++    switch (type)
++    {
++    case REG_DWORD:
++        V_VT(var) = VT_UI4;
++        size = sizeof(V_UI4(var));
++        ret = RegQueryValueExW( bag->key, name, NULL, NULL, (BYTE *)&V_UI4(var), &size );
++        break;
++    case REG_QWORD:
++        V_VT(var) = VT_UI8;
++        size = sizeof(V_UI8(var));
++        ret = RegQueryValueExW( bag->key, name, NULL, NULL, (BYTE *)&V_UI8(var), &size );
++        break;
++    case REG_SZ:
++    case REG_EXPAND_SZ:
++        size = 0;
++        if ((ret = RegGetValueW( bag->key, NULL, name, RRF_RT_REG_SZ, NULL, NULL, &size )))
++            break;
++        if (!(str = malloc( size ))) return E_OUTOFMEMORY;
++        ret = RegGetValueW( bag->key, NULL, name, RRF_RT_REG_SZ, NULL, str, &size );
++        if (!ret)
++        {
++            V_VT(var) = VT_BSTR;
++            if (!(V_BSTR(var) = SysAllocString( str ))) hr = E_OUTOFMEMORY;
++        }
++        free( str );
++        break;
++    default:
++        FIXME( "registry type %lu not supported\n", type );
++        return E_FAIL;
++    }
++    if (ret) return HRESULT_FROM_WIN32( ret );
++    if (SUCCEEDED(hr) && want != VT_EMPTY && want != V_VT(var))
++    {
++        if (FAILED(hr = VariantChangeType( var, var, 0, want ))) VariantClear( var );
++    }
++    return hr;
++}
++
++static HRESULT WINAPI reg_bag_Write( IPropertyBag *iface, LPCOLESTR name, VARIANT *var )
++{
++    struct reg_bag *bag = impl_from_reg_bag( iface );
++    VARIANT tmp;
++    DWORD value;
++    HRESULT hr;
++    LONG ret;
++
++    TRACE( "%p, %s, %p\n", iface, debugstr_w(name), var );
++
++    if (!bag->writable) return E_ACCESSDENIED;
++
++    switch (V_VT(var))
++    {
++    case VT_EMPTY:
++        return S_OK;
++    case VT_I4:
++    case VT_UI4:
++    case VT_BOOL:
++        value = V_VT(var) == VT_BOOL ? (DWORD)(LONG)V_BOOL(var) : V_UI4(var);
++        ret = RegSetValueExW( bag->key, name, 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
++        return HRESULT_FROM_WIN32( ret );
++    default:
++        VariantInit( &tmp );
++        if (FAILED(hr = VariantChangeType( &tmp, var, 0, VT_BSTR ))) return hr;
++        ret = RegSetValueExW( bag->key, name, 0, REG_SZ, (BYTE *)V_BSTR(&tmp),
++                              (SysStringLen( V_BSTR(&tmp) ) + 1) * sizeof(WCHAR) );
++        VariantClear( &tmp );
++        return HRESULT_FROM_WIN32( ret );
++    }
++}
++
++static const IPropertyBagVtbl reg_bag_vtbl =
++{
++    reg_bag_QueryInterface,
++    reg_bag_AddRef,
++    reg_bag_Release,
++    reg_bag_Read,
++    reg_bag_Write,
++};
++
+ HRESULT WINAPI SHCreatePropertyBagOnRegKey (HKEY hKey, LPCWSTR subkey,
+     DWORD grfMode, REFIID riid, void **ppv)
+ {
+-    FIXME("%p %s %ld %s %p STUB\n", hKey, debugstr_w(subkey), grfMode,
+-          debugstr_guid(riid), ppv);
++    REGSAM access = KEY_READ;
++    struct reg_bag *bag;
++    HRESULT hr;
++    LONG ret;
++    HKEY key;
++
++    TRACE("%p %s %#lx %s %p\n", hKey, debugstr_w(subkey), grfMode, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if ((grfMode & 3) == STGM_WRITE) access = KEY_WRITE;
++    else if ((grfMode & 3) == STGM_READWRITE) access = KEY_READ | KEY_WRITE;
++
++    if (grfMode & STGM_CREATE)
++        ret = RegCreateKeyExW( hKey, subkey, 0, NULL, 0, access, NULL, &key, NULL );
++    else
++        ret = RegOpenKeyExW( hKey, subkey, 0, access, &key );
++    if (ret) return HRESULT_FROM_WIN32( ret );
++
++    if (!(bag = malloc( sizeof(*bag) )))
++    {
++        RegCloseKey( key );
++        return E_OUTOFMEMORY;
++    }
++    bag->IPropertyBag_iface.lpVtbl = &reg_bag_vtbl;
++    bag->refcount = 1;
++    bag->key = key;
++    bag->writable = (grfMode & 3) != STGM_READ;
+ 
+-    return E_NOTIMPL;
++    hr = IPropertyBag_QueryInterface( &bag->IPropertyBag_iface, riid, ppv );
++    IPropertyBag_Release( &bag->IPropertyBag_iface );
++    return hr;
+ }
+ 
+ /***********************************************************************

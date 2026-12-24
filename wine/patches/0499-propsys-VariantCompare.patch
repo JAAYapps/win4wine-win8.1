@@ -1,0 +1,117 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Implement VariantCompare
+
+Purpose: with Windows 8.1's shell32.dll, IShellFolder::CompareIDs on the
+Desktop calls propsys VariantCompare; Wine only had a stub, so a test
+program comparing the Desktop's ID lists (probes/pidlcmp) stopped with
+"unimplemented function propsys.dll.VariantCompare".
+Windows behavior: VariantCompare is documented on MSDN (propvarutil.h,
+"int VariantCompare(REFVARIANT var1, REFVARIANT var2)"). Probe programs on
+real Windows 8.1, build 9600, 64-bit (probes/varcmp, win81.txt and
+win81-2.txt to win81-6.txt), 72 pairs of VARIANTs. The rule below gives
+Windows 8.1's answer for all 72 (win81-6.txt, "rule" column, no row marked
+wrong):
+ - VT_EMPTY and VT_NULL are equal to each other and less than anything
+   else (EMPTY, I4 0 gives -1; NULL, BSTR x gives -1);
+ - two values of the same type give what PropVariantCompareEx(0, 0) gives
+   for them after VariantToPropVariant;
+ - a VT_I1 against any other non-empty type gives 0, whatever the values
+   (UI1 5, I1 6 gives 0; I1 5, BSTR x gives 0);
+ - a VT_BSTR against any other type is greater (I4 1, BSTR 1 gives -1;
+   BSTR 10, I4 9 gives 1);
+ - other mixed types compare as numbers (UI1 200, I4 300 gives -1;
+   UI4 4294967295, I4 -1 gives 1; DATE 2, I4 1 gives 1).
+Change: implements VariantCompare with that rule, converting mixed numbers
+with VariantChangeType to VT_R8, and declares it in propvarutil.h.
+Under Wine (wine-6.txt) 68 of the 72 rows match. The other 4 are pairs of the
+same type, where Wine's PropVariantCompareEx itself differs from Windows
+8.1's (DATE 1, DATE 2; BSTR ABC, BSTR abc; BSTR file2, BSTR file10; BSTR
+NULL, BSTR empty); that is left for a separate change.
+---
+--- a/include/propvarutil.h	2026-12-24 14:01:06.657606150 -0500
++++ b/include/propvarutil.h	2026-12-24 14:01:06.848381191 -0500
+@@ -123,6 +123,7 @@
+ 
+ PSSTDAPI PropVariantToVariant(const PROPVARIANT *propvar, VARIANT *var);
+ PSSTDAPI VariantToPropVariant(const VARIANT* var, PROPVARIANT* propvar);
++PSSTDAPI_(INT) VariantCompare(REFVARIANT var1, REFVARIANT var2);
+ 
+ PSSTDAPI PropVariantGetStringElem(const PROPVARIANT *propvar, ULONG idx, WCHAR **ret);
+ 
+--- a/dlls/propsys/propsys.spec	2026-12-24 14:01:06.550194541 -0500
++++ b/dlls/propsys/propsys.spec	2026-12-24 14:01:06.887382501 -0500
+@@ -170,7 +170,7 @@
+ @ stdcall PropVariantToVariant(ptr ptr)
+ @ stub StgDeserializePropVariant
+ @ stub StgSerializePropVariant
+-@ stub VariantCompare
++@ stdcall VariantCompare(ptr ptr)
+ @ stub VariantGetBooleanElem
+ @ stub VariantGetDoubleElem
+ @ stub VariantGetElementCount
+--- a/dlls/propsys/propvar.c	2026-12-24 14:01:06.440718102 -0500
++++ b/dlls/propsys/propvar.c	2026-12-24 14:01:06.935384114 -0500
+@@ -1229,6 +1229,63 @@
+     return hr;
+ }
+ 
++static BOOL variant_is_empty(const VARIANT *var)
++{
++    return V_VT(var) == VT_EMPTY || V_VT(var) == VT_NULL;
++}
++
++/*************************************************************************
++ * VariantCompare        [PROPSYS.@]
++ *
++ * Compares two VARIANTs. Returns less than zero, zero or more than zero.
++ *
++ * Rules, from Windows 8.1's behavior:
++ *  - VT_EMPTY and VT_NULL are equal to each other and less than any other value;
++ *  - two values of the same type compare as PropVariantCompareEx does;
++ *  - a VT_I1 against any other type compares equal;
++ *  - a VT_BSTR is greater than any other type;
++ *  - other mixed types compare as numbers, after conversion to VT_R8; if
++ *    either conversion fails they compare equal.
++ */
++INT WINAPI VariantCompare(REFVARIANT var1, REFVARIANT var2)
++{
++    PROPVARIANT propvar1, propvar2;
++    VARIANT r8_1, r8_2;
++    BOOL empty1, empty2;
++    INT ret = 0;
++
++    TRACE("%p, %p\n", var1, var2);
++
++    empty1 = variant_is_empty(var1);
++    empty2 = variant_is_empty(var2);
++    if (empty1 || empty2)
++        return empty1 && empty2 ? 0 : (empty1 ? -1 : 1);
++
++    if (V_VT(var1) == V_VT(var2))
++    {
++        PropVariantInit(&propvar1);
++        PropVariantInit(&propvar2);
++        if (SUCCEEDED(VariantToPropVariant(var1, &propvar1)) &&
++            SUCCEEDED(VariantToPropVariant(var2, &propvar2)))
++            ret = PropVariantCompareEx(&propvar1, &propvar2, PVCU_DEFAULT, PVCF_DEFAULT);
++        PropVariantClear(&propvar1);
++        PropVariantClear(&propvar2);
++        return ret;
++    }
++
++    if (V_VT(var1) == VT_I1 || V_VT(var2) == VT_I1) return 0;
++    if (V_VT(var1) == VT_BSTR) return 1;
++    if (V_VT(var2) == VT_BSTR) return -1;
++
++    VariantInit(&r8_1);
++    VariantInit(&r8_2);
++    if (FAILED(VariantChangeType(&r8_1, var1, 0, VT_R8)) ||
++        FAILED(VariantChangeType(&r8_2, var2, 0, VT_R8)))
++        return 0;
++    if (V_R8(&r8_1) < V_R8(&r8_2)) return -1;
++    return V_R8(&r8_1) > V_R8(&r8_2);
++}
++
+ HRESULT WINAPI VariantToPropVariant(const VARIANT *var, PROPVARIANT *propvar)
+ {
+     HRESULT hr;

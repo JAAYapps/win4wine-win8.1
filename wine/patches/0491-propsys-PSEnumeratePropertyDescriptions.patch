@@ -1,0 +1,210 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Implement PSEnumeratePropertyDescriptions
+
+Purpose: Windows 8.1's explorer.exe (scratch prefix, run 103) calls
+PSEnumeratePropertyDescriptions (documented on MSDN) on its main thread while
+it builds the desktop. Wine had it as a spec stub ("unimplemented function
+propsys.dll.PSEnumeratePropertyDescriptions, aborting"); the
+IPropertySystem::EnumeratePropertyDescriptions method returned E_NOTIMPL.
+Arguments (run 104, +propsys): filter 3 (PDEF_VIEWABLE), interface
+{706db0c9-ebd7-4b5e-82cc-0fe1b932f455}.
+Windows behavior (probe programs on real Windows 8.1, build 9600;
+probes/psenum, win81.txt, win81-v2.txt, win81-v3.txt):
+ - Filters 0 to 6 succeed and give a list (PDEF_INFULLTEXTQUERY: 0 items);
+   filter 7 and -1 give E_INVALIDARG with the out pointer set to NULL. Each
+   call gives a new object; the IPropertySystem method gives the same list.
+ - The list answers IUnknown and IPropertyDescriptionList (and the
+   {706db0c9-...} interface, see below); other interfaces E_NOINTERFACE.
+ - GetAt past the end: TYPE_E_OUTOFBOUNDS, out pointer NULL. GetAt with
+   IID_IUnknown succeeds; with an interface the description lacks,
+   E_NOINTERFACE.
+ - The items are 8.1's whole property schema (1389 for PDEF_ALL).
+Change: a list object over the property descriptions Wine's propsys already
+knows (its own system_properties table, duplicates skipped). They carry no
+view, query or column flags, so PDEF_ALL and PDEF_SYSTEM list them (27) and
+filters 2 to 6 give an empty list. PSEnumeratePropertyDescriptions and the
+IPropertySystem method both use it. Under Wine the probes print the same
+results as on 8.1 except the item counts and names, and the
+{706db0c9-...} interface, which 8.1's list also answers but whose methods
+are not known; Wine gives E_NOINTERFACE for it.
+---
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -87,7 +87,7 @@
+ @ stdcall PSCreatePropertyStoreFromObject(ptr long ptr ptr)
+ @ stub PSCreatePropertyStoreFromPropertySetStorage
+ @ stub PSCreateSimplePropertyChange
+-@ stub PSEnumeratePropertyDescriptions
++@ stdcall PSEnumeratePropertyDescriptions(long ptr ptr)
+ @ stub PSFormatForDisplay
+ @ stub PSFormatForDisplayAlloc
+ @ stub PSFormatPropertyValue
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -205,11 +205,13 @@
+     return PSGetPropertyDescriptionListFromString(proplist, riid, ppv);
+ }
+ 
++static HRESULT propdesc_list_create( PROPDESC_ENUMFILTER filter, REFIID riid, void **ppv );
++
+ static HRESULT WINAPI propsys_EnumeratePropertyDescriptions(IPropertySystem *iface,
+     PROPDESC_ENUMFILTER filter, REFIID riid, void **ppv)
+ {
+-    FIXME("%d %s %p: stub\n", filter, debugstr_guid(riid), ppv);
+-    return E_NOTIMPL;
++    TRACE("%d %s %p\n", filter, debugstr_guid(riid), ppv);
++    return propdesc_list_create( filter, riid, ppv );
+ }
+ 
+ static HRESULT WINAPI propsys_FormatForDisplay(IPropertySystem *iface,
+@@ -882,6 +884,143 @@
+     return S_OK;
+ }
+ 
++/* A list of the property descriptions this file knows (system_properties).
++ * They are all system properties; none of them carries view, query or
++ * column flags, so only PDEF_ALL and PDEF_SYSTEM list them. */
++struct propdesc_list
++{
++    IPropertyDescriptionList IPropertyDescriptionList_iface;
++    LONG ref;
++    UINT count;
++    const struct system_property_description **items;
++};
++
++static inline struct propdesc_list *impl_from_IPropertyDescriptionList( IPropertyDescriptionList *iface )
++{
++    return CONTAINING_RECORD( iface, struct propdesc_list, IPropertyDescriptionList_iface );
++}
++
++static HRESULT WINAPI propdesc_list_QueryInterface( IPropertyDescriptionList *iface, REFIID riid, void **out )
++{
++    TRACE( "(%p, %s, %p)\n", iface, debugstr_guid( riid ), out );
++
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_IPropertyDescriptionList ))
++    {
++        *out = iface;
++        IPropertyDescriptionList_AddRef( iface );
++        return S_OK;
++    }
++
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI propdesc_list_AddRef( IPropertyDescriptionList *iface )
++{
++    struct propdesc_list *list = impl_from_IPropertyDescriptionList( iface );
++    return InterlockedIncrement( &list->ref );
++}
++
++static ULONG WINAPI propdesc_list_Release( IPropertyDescriptionList *iface )
++{
++    struct propdesc_list *list = impl_from_IPropertyDescriptionList( iface );
++    ULONG ref = InterlockedDecrement( &list->ref );
++
++    if (!ref)
++    {
++        free( list->items );
++        free( list );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI propdesc_list_GetCount( IPropertyDescriptionList *iface, UINT *count )
++{
++    struct propdesc_list *list = impl_from_IPropertyDescriptionList( iface );
++
++    TRACE( "(%p, %p)\n", iface, count );
++
++    if (!count)
++        return E_INVALIDARG;
++    *count = list->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI propdesc_list_GetAt( IPropertyDescriptionList *iface, UINT index, REFIID riid, void **out )
++{
++    struct propdesc_list *list = impl_from_IPropertyDescriptionList( iface );
++    IPropertyDescription *desc;
++    HRESULT hr;
++
++    TRACE( "(%p, %u, %s, %p)\n", iface, index, debugstr_guid( riid ), out );
++
++    if (!out)
++        return E_INVALIDARG;
++    *out = NULL;
++    if (index >= list->count)
++        return TYPE_E_OUTOFBOUNDS;
++    if (FAILED(hr = propdesc_from_system_property( list->items[index], &desc )))
++        return hr;
++    hr = IPropertyDescription_QueryInterface( desc, riid, out );
++    IPropertyDescription_Release( desc );
++    return hr;
++}
++
++static const IPropertyDescriptionListVtbl propdesc_list_vtbl =
++{
++    propdesc_list_QueryInterface,
++    propdesc_list_AddRef,
++    propdesc_list_Release,
++    propdesc_list_GetCount,
++    propdesc_list_GetAt,
++};
++
++static HRESULT propdesc_list_create( PROPDESC_ENUMFILTER filter, REFIID riid, void **ppv )
++{
++    struct propdesc_list *list;
++    SIZE_T i, j;
++    HRESULT hr;
++
++    if (!ppv)
++        return E_INVALIDARG;
++    *ppv = NULL;
++    if ((UINT)filter > PDEF_COLUMN)
++        return E_INVALIDARG;
++
++    if (!(list = calloc( 1, sizeof( *list ) )))
++        return E_OUTOFMEMORY;
++    list->IPropertyDescriptionList_iface.lpVtbl = &propdesc_list_vtbl;
++    list->ref = 1;
++    if (!(list->items = calloc( ARRAY_SIZE( system_properties ), sizeof( *list->items ) )))
++    {
++        free( list );
++        return E_OUTOFMEMORY;
++    }
++
++    if (filter == PDEF_ALL || filter == PDEF_SYSTEM)
++    {
++        for (i = 0; i < ARRAY_SIZE( system_properties ); i++)
++        {
++            for (j = 0; j < list->count; j++)
++                if (!memcmp( list->items[j]->key, system_properties[i].key, sizeof( PROPERTYKEY ) )) break;
++            if (j == list->count) list->items[list->count++] = &system_properties[i];
++        }
++    }
++
++    hr = IPropertyDescriptionList_QueryInterface( &list->IPropertyDescriptionList_iface, riid, ppv );
++    IPropertyDescriptionList_Release( &list->IPropertyDescriptionList_iface );
++    return hr;
++}
++
++/*************************************************************************
++ * PSEnumeratePropertyDescriptions (PROPSYS.@)
++ */
++HRESULT WINAPI PSEnumeratePropertyDescriptions( PROPDESC_ENUMFILTER filter, REFIID riid, void **ppv )
++{
++    TRACE( "%d %s %p\n", filter, debugstr_guid( riid ), ppv );
++    return propdesc_list_create( filter, riid, ppv );
++}
++
+ static HRESULT propdesc_get_by_name( const WCHAR *name, IPropertyDescription **desc )
+ {
+     SIZE_T i;
+@@ -906,4 +1045,4 @@
+     }
+ 
+     return TYPE_E_ELEMENTNOTFOUND;
+-}
++}
+\ No newline at end of file

@@ -1,0 +1,137 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32, sechost: Implement the LsaLookup local policy functions
+
+Purpose: Windows 8.1's IDStore.dll ("Connected User Store" class, created by
+explorer.exe in a scratch prefix) imports LsaLookupOpenLocalPolicy,
+LsaLookupGetDomainInfo, LsaLookupClose and LsaLookupFreeMemory from
+api-ms-win-security-lsalookup-l1-1-1 / sechost (winedump import table);
+8.1's sechost.dll exports them by name (winedump export table). Wine had
+stubs, and explorer aborted (run 88: "unimplemented function
+sechost.dll.LsaLookupOpenLocalPolicy, aborting").
+Arguments (scratch logging stubs in Wine, run 89): LsaLookupOpenLocalPolicy
+gets a pointer to an LSA_OBJECT_ATTRIBUTES (Length 48, rest zero), access
+1 (POLICY_VIEW_LOCAL_INFORMATION) and an out handle pointer.
+Windows behavior (probe program on real Windows 8.1, build 9600;
+probes/lsalookup, win81.txt):
+ - Open with access 1 or 0, or attributes with Length 0: STATUS_SUCCESS and
+   a handle. Access POLICY_ALL_ACCESS: STATUS_INVALID_PARAMETER and the
+   handle set to NULL. NULL attributes crash.
+ - GetDomainInfo(handle, class, &buffer): classes 5 (account domain) and
+   12 (DNS domain) succeed with the same contents as advapi32
+   LsaQueryInformationPolicy; every other class 0..15 gives
+   STATUS_INVALID_INFO_CLASS.
+ - LsaLookupClose: STATUS_SUCCESS once; on a second close or on a handle
+   from LsaOpenPolicy, RPC_NT_SS_CONTEXT_MISMATCH. NULL crashes.
+ - LsaLookupFreeMemory(NULL) succeeds; its buffers and LsaFreeMemory's
+   buffers can be freed with either function.
+Change: the four functions in advapi32 (exported -private, like the other
+sechost forwards) on top of LsaQueryInformationPolicy and LsaFreeMemory,
+with sechost forwarding to them. Which access bits besides 1 are allowed is
+a guess (only 0, 1 and POLICY_ALL_ACCESS were tried); a second close
+succeeds under Wine; NULL arguments give a status instead of a crash.
+Under Wine the same probe gives the same statuses otherwise.
+---
+--- a/dlls/advapi32/lsa.c
++++ b/dlls/advapi32/lsa.c
+@@ -774,6 +774,67 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* handle given out by LsaLookupOpenLocalPolicy; Windows 8.1 keeps these apart
++ * from LsaOpenPolicy handles */
++#define LSA_LOOKUP_LOCAL_POLICY_HANDLE ((LSA_HANDLE)0xcaff)
++
++/******************************************************************************
++ * LsaLookupOpenLocalPolicy [ADVAPI32.@]
++ *
++ * Undocumented. Opens the local policy for name and domain lookups.
++ */
++NTSTATUS WINAPI LsaLookupOpenLocalPolicy( LSA_OBJECT_ATTRIBUTES *attrs, ACCESS_MASK access, LSA_HANDLE *handle )
++{
++    TRACE( "%p, %#lx, %p\n", attrs, access, handle );
++
++    dumpLsaAttributes( attrs );
++    if (access & ~POLICY_VIEW_LOCAL_INFORMATION)
++    {
++        *handle = NULL;
++        return STATUS_INVALID_PARAMETER;
++    }
++    *handle = LSA_LOOKUP_LOCAL_POLICY_HANDLE;
++    return STATUS_SUCCESS;
++}
++
++/******************************************************************************
++ * LsaLookupGetDomainInfo [ADVAPI32.@]
++ *
++ * Undocumented. Like LsaQueryInformationPolicy, for the account and DNS
++ * domain classes only.
++ */
++NTSTATUS WINAPI LsaLookupGetDomainInfo( LSA_HANDLE handle, POLICY_INFORMATION_CLASS class, void **buffer )
++{
++    TRACE( "%p, %u, %p\n", handle, class, buffer );
++
++    if (class != PolicyAccountDomainInformation && class != PolicyDnsDomainInformation)
++        return STATUS_INVALID_INFO_CLASS;
++    return LsaQueryInformationPolicy( handle, class, buffer );
++}
++
++/******************************************************************************
++ * LsaLookupClose [ADVAPI32.@]
++ *
++ * Undocumented. Closes a handle from LsaLookupOpenLocalPolicy.
++ */
++NTSTATUS WINAPI LsaLookupClose( LSA_HANDLE handle )
++{
++    TRACE( "%p\n", handle );
++
++    if (handle != LSA_LOOKUP_LOCAL_POLICY_HANDLE) return RPC_NT_SS_CONTEXT_MISMATCH;
++    return STATUS_SUCCESS;
++}
++
++/******************************************************************************
++ * LsaLookupFreeMemory [ADVAPI32.@]
++ *
++ * Undocumented. Frees memory from the LsaLookup functions.
++ */
++NTSTATUS WINAPI LsaLookupFreeMemory( void *buffer )
++{
++    return LsaFreeMemory( buffer );
++}
++
+ /******************************************************************************
+  * LsaOpenTrustedDomainByName [ADVAPI32.@]
+  *
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -468,8 +468,12 @@
+ # @ stub LsaICLookupNamesWithCreds
+ @ stub LsaICLookupSids
+ # @ stub LsaICLookupSidsWithCreds
++@ stdcall -private LsaLookupClose(ptr)
++@ stdcall -private LsaLookupFreeMemory(ptr)
++@ stdcall -private LsaLookupGetDomainInfo(ptr long ptr)
+ @ stdcall LsaLookupNames(long long ptr ptr ptr)
+ @ stdcall LsaLookupNames2(ptr long long ptr ptr ptr)
++@ stdcall -private LsaLookupOpenLocalPolicy(ptr long ptr)
+ @ stdcall LsaLookupPrivilegeDisplayName(long ptr ptr ptr)
+ @ stdcall LsaLookupPrivilegeName(long ptr ptr)
+ # @ stub LsaLookupPrivilegeValue
+--- a/dlls/sechost/sechost.spec
++++ b/dlls/sechost/sechost.spec
+@@ -137,12 +137,12 @@
+ @ stub LsaICLookupNamesWithCreds
+ @ stub LsaICLookupSids
+ @ stub LsaICLookupSidsWithCreds
+-@ stub LsaLookupClose
+-@ stub LsaLookupFreeMemory
+-@ stub LsaLookupGetDomainInfo
++@ stdcall LsaLookupClose(ptr) advapi32.LsaLookupClose
++@ stdcall LsaLookupFreeMemory(ptr) advapi32.LsaLookupFreeMemory
++@ stdcall LsaLookupGetDomainInfo(ptr long ptr) advapi32.LsaLookupGetDomainInfo
+ @ stub LsaLookupManageSidNameMapping
+ @ stdcall LsaLookupNames2(ptr long long ptr ptr ptr) advapi32.LsaLookupNames2
+-@ stub LsaLookupOpenLocalPolicy
++@ stdcall LsaLookupOpenLocalPolicy(ptr long ptr) advapi32.LsaLookupOpenLocalPolicy
+ @ stdcall LsaLookupSids(ptr long ptr ptr ptr) advapi32.LsaLookupSids
+ @ stub LsaLookupSids2
+ @ stub LsaLookupTranslateNames

@@ -1,0 +1,112 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Implement PSPropertyBag_ReadDWORD
+
+Purpose: with Windows 8.1's shell32.dll, parsing a folder inside the user
+files folder (SHParseDisplayName of "::{59031a47-...}\{B4BFCC3A-...}", and
+SHGetKnownFolderIDList of Music; probes/kfspin modes 43 and 42) reads the
+delegate folder's InitPropertyBag "Attributes" value with propsys
+PSPropertyBag_ReadDWORD; Wine had no such export, so those runs stopped with
+"Unimplemented function PROPSYS.dll.PSPropertyBag_ReadDWORD".
+Windows behavior: PSPropertyBag_ReadDWORD is documented on MSDN (propsys.h,
+"HRESULT PSPropertyBag_ReadDWORD(IPropertyBag *propBag, LPCWSTR propName,
+DWORD *value)"). Probe programs with a property bag of our own on real
+Windows 8.1, build 9600, 64-bit (probes/pbreaddword, win81.txt with 12 answers
+and conv-win81.txt with 30), show:
+ - IPropertyBag::Read is called once, with the VARIANT set to VT_UI4 and a NULL
+   error log;
+ - a failing Read returns its error and leaves the value alone (E_FAIL);
+ - a VT_BSTR is read as a decimal or 0x number, keeping the low 32 bits
+   ("12abc" gives 12, "-1" gives 4294967295, "0x100000001" gives 1, "1.5"
+   gives 1, "4294967296" gives 0);
+ - text that is not such a number, and every other type, goes through
+   VariantChangeType to VT_UI4: same answer and same error as calling
+   VariantChangeType directly in all 30 rows ("&h10" gives 16, I4 -1 gives
+   4294967295, I2 -1 gives DISP_E_OVERFLOW, VT_NULL and "abc" give
+   DISP_E_TYPEMISMATCH, R8 3.5 gives 4);
+ - on any failure the value is left alone.
+Change: implements PSPropertyBag_ReadDWORD that way, using shlwapi
+StrToInt64ExW with STIF_SUPPORT_HEX for the text, and declares it in
+propsys.idl. Under Wine (wine.txt, conv-wine.txt) all 42 answers match
+Windows 8.1's. Wine's VariantChangeType already matched Windows 8.1 in all 30
+rows of conv-win81.txt.
+---
+--- a/dlls/propsys/Makefile.in
++++ b/dlls/propsys/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_PROPSYS_
+ MODULE    = propsys.dll
+ IMPORTLIB = propsys
+-IMPORTS   = ole32 oleaut32 uuid
++IMPORTS   = ole32 oleaut32 shlwapi uuid
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -104,6 +104,7 @@
+ @ stdcall PSGetPropertySystem(ptr ptr)
+ @ stub PSGetPropertyValue
+ @ stub PSLookupPropertyHandlerCLSID
++@ stdcall PSPropertyBag_ReadDWORD(ptr wstr ptr)
+ @ stdcall PSPropertyKeyFromString(wstr ptr)
+ @ stdcall PSRefreshPropertySchema()
+ @ stdcall PSRegisterPropertySchema(wstr)
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -29,6 +29,7 @@
+ #include "rpcproxy.h"
+ #include "propsys.h"
+ #include "propkey.h"
++#include "shlwapi.h"
+ #include "wine/debug.h"
+ 
+ #include "propsys_private.h"
+@@ -1047,6 +1048,38 @@
+     return TYPE_E_ELEMENTNOTFOUND;
+ }
+ 
++/**********************************************************************
++ *      PSPropertyBag_ReadDWORD                            (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadDWORD(IPropertyBag *bag, LPCWSTR name, DWORD *value)
++{
++    VARIANT var, dst;
++    LONGLONG num;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++
++    VariantInit(&var);
++    V_VT(&var) = VT_UI4;
++    V_UI4(&var) = 0;
++    hr = IPropertyBag_Read(bag, name, &var, NULL);
++    if (FAILED(hr)) return hr;
++
++    /* Text is read as a decimal or 0x number first; the low 32 bits are kept. */
++    if (V_VT(&var) == VT_BSTR && V_BSTR(&var) && StrToInt64ExW(V_BSTR(&var), STIF_SUPPORT_HEX, &num))
++    {
++        *value = (DWORD)num;
++        VariantClear(&var);
++        return S_OK;
++    }
++
++    VariantInit(&dst);
++    hr = VariantChangeType(&dst, &var, 0, VT_UI4);
++    VariantClear(&var);
++    if (SUCCEEDED(hr)) *value = V_UI4(&dst);
++    return hr;
++}
++
+ #ifdef _WIN64
+ /**********************************************************************
+  *      PropsysOrdinal408                                  (PROPSYS.408)
+--- a/include/propsys.idl
++++ b/include/propsys.idl
+@@ -817,6 +817,7 @@
+ cpp_quote("PSSTDAPI PSRefreshPropertySchema(void);")
+ cpp_quote("PSSTDAPI PSRegisterPropertySchema(LPCWSTR);")
+ cpp_quote("PSSTDAPI PSUnregisterPropertySchema(LPCWSTR);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadDWORD(IPropertyBag*,LPCWSTR,DWORD*);")
+ 
+ /* TODO: Add remainder of the C api here */
+ 

@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Add a SetChildWindowNoActivate semi-stub (ordinal 2005)
+
+Purpose: Windows 8.1's explorer.exe (twinui.dll path, scratch prefix)
+calls user32 ordinal 2005 twice on its taskbar thread and hits Wine's
+stub (Wine log, +seh, run 80: EXCEPTION_WINE_STUB
+user32.dll.SetChildWindowNoActivate). explorer.exe imports user32 #2005
+by number (winedump import table); 8.1's user32.dll exports 2005 without
+a name (winedump export table). The name is the one in Wine's user32.spec.
+Arguments (scratch logging stub in Wine, run 81): one window handle; the
+calls pass the tray's two "Button" children and its
+"TrayInputIndicatorWClass" child, all with WS_CHILD.
+Windows behavior (probe program on real Windows 8.1, build 9600;
+probes/childnoact, win81.txt):
+ - a child window of the caller: returns TRUE, last error untouched, no
+   messages sent to the window or its parent, style and extended style
+   unchanged; a second call also returns TRUE.
+ - top-level window, owned popup, desktop window: FALSE,
+   ERROR_INVALID_PARAMETER (87).
+ - NULL, a made-up handle, a destroyed window: FALSE,
+   ERROR_INVALID_WINDOW_HANDLE (1400).
+Change: the same checks and results. What the call changes about
+activation could not be seen from a probe without a logged-in desktop,
+so it is not implemented (FIXME). Wine gives the same probe lines.
+---
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -2028,3 +2028,27 @@
+     if (ret == WAIT_TIMEOUT) SetLastError( ERROR_TIMEOUT );
+     return FALSE;
+ }
++
++/*****************************************************************************
++ *              SetChildWindowNoActivate (USER32.2005)
++ *
++ * Undocumented. Windows 8.1 accepts only child windows: other windows give
++ * ERROR_INVALID_PARAMETER and invalid handles ERROR_INVALID_WINDOW_HANDLE.
++ * The effect on activation is not implemented.
++ */
++BOOL WINAPI SetChildWindowNoActivate( HWND hwnd )
++{
++    FIXME( "%p: semi-stub\n", hwnd );
++
++    if (!IsWindow( hwnd ))
++    {
++        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++    if (!(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    return TRUE;
++}
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -11,7 +11,7 @@
+ 2001 stdcall -noname User32Ordinal2001(ptr)
+ 2002 stub @
+ 
+-2005 stub -noname SetChildWindowNoActivate  # NtUserSetChildWindowNoActivate
++2005 stdcall -noname SetChildWindowNoActivate(long)
+ 
+ 2010 stub -noname SlicerControl  # NtUserSlicerControl
+ 

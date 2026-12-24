@@ -1,0 +1,97 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: SHStringFromGUIDA/W (ordinals 23 and 24) return an HRESULT
+
+Purpose: Windows 8.1's shell32.dll calls shlwapi ordinal 24 twice while
+parsing "C:\" (SHParseDisplayName with no bind context, kfspin mode 17
+relay log): with My Computer's CLSID and a 39-character buffer. Wine
+answered 39, the length; Windows answers 0 (probes/replay17,
+win81-b.txt).
+Windows behavior: Windows 8.1's shlwapi.dll exports ordinals 23 and 24 with
+no name (export table, winedump). Probe program on real Windows 8.1, build
+9600, 64-bit (probes/guidstr, win81.txt), My Computer's CLSID, buffer
+sizes 0, 1, 38, 39, 40 and 256, for both ordinals:
+ - size 39 or more returns 0 (S_OK) and writes the 38-character string
+   with braces and its terminating zero;
+ - size 0, 1 or 38 returns E_FAIL (0x80004005, -2147467259) and leaves
+   the buffer untouched.
+Wine's own test (shlwapi/tests/clsid.c) already accepts this as the
+Vista-and-later behavior.
+Change: both functions return S_OK or E_FAIL instead of the length or 0.
+No Wine code uses the return value; the two prototypes outside ordinal.c
+are updated to HRESULT. With it, Wine's output of the probe is the same as
+Windows 8.1's, line for line (wine.txt). This does not fix the spin.
+---
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -450,9 +450,10 @@
+  *  cchMax   [I] Length of output buffer
+  *
+  * RETURNS
+- *  The length of the string created.
++ *  Success: S_OK.
++ *  Failure: E_FAIL, if cchMax is too small for the string.
+  */
+-INT WINAPI SHStringFromGUIDA(REFGUID guid, LPSTR lpszDest, INT cchMax)
++HRESULT WINAPI SHStringFromGUIDA(REFGUID guid, LPSTR lpszDest, INT cchMax)
+ {
+   char xguid[40];
+   INT iLen;
+@@ -467,9 +468,9 @@
+   iLen = strlen(xguid) + 1;
+ 
+   if (iLen > cchMax)
+-    return 0;
++    return E_FAIL;
+   memcpy(lpszDest, xguid, iLen);
+-  return iLen;
++  return S_OK;
+ }
+ 
+ /*************************************************************************
+@@ -483,9 +484,10 @@
+  *  cmax [I] Length of output buffer
+  *
+  * RETURNS
+- *  The length of the string created.
++ *  Success: S_OK.
++ *  Failure: E_FAIL, if cchMax is too small for the string.
+  */
+-INT WINAPI SHStringFromGUIDW(REFGUID guid, LPWSTR lpszDest, INT cchMax)
++HRESULT WINAPI SHStringFromGUIDW(REFGUID guid, LPWSTR lpszDest, INT cchMax)
+ {
+   WCHAR xguid[40];
+   INT iLen;
+@@ -500,9 +502,9 @@
+   iLen = lstrlenW(xguid) + 1;
+ 
+   if (iLen > cchMax)
+-    return 0;
++    return E_FAIL;
+   memcpy(lpszDest, xguid, iLen*sizeof(WCHAR));
+-  return iLen;
++  return S_OK;
+ }
+ 
+ /*************************************************************************
+--- a/dlls/shlwapi/reg.c
++++ b/dlls/shlwapi/reg.c
+@@ -35,7 +35,7 @@
+ static const WCHAR szMimeDbContentW[] = L"MIME\\Database\\Content Type\\";
+ static const DWORD dwLenMimeDbContent = 27; /* strlen of szMimeDbContentA/W */
+ 
+-INT     WINAPI SHStringFromGUIDW(REFGUID,LPWSTR,INT);
++HRESULT WINAPI SHStringFromGUIDW(REFGUID,LPWSTR,INT);
+ static HRESULT get_clsid_key(REFGUID,LPCWSTR,BOOL,BOOL,PHKEY);
+ 
+ /*************************************************************************
+--- a/dlls/shell32/shellole.c
++++ b/dlls/shell32/shellole.c
+@@ -45,7 +45,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(shell);
+ 
+-extern INT WINAPI SHStringFromGUIDW(REFGUID guid, LPWSTR lpszDest, INT cchMax);  /* shlwapi.24 */
++extern HRESULT WINAPI SHStringFromGUIDW(REFGUID guid, LPWSTR lpszDest, INT cchMax);  /* shlwapi.24 */
+ static HRESULT WINAPI ShellImageDataFactory_Constructor(IUnknown *outer, REFIID riid, void **obj);
+ 
+ /**************************************************************************
