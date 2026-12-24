@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Reserve the Windows 8.1 ordinals 423-438
+
+Purpose: Windows 8.1's shell32.dll imports propsys.dll ordinals 423, 424,
+425, 430, 432, 433, 434, 435, 436, 437 and 438 by number (winedump import
+table). Wine's propsys has nothing at those numbers, so the imports cannot
+be resolved by number at all, and Wine's own numbering could later put a
+different function there. This is the same kind of gap as 0475 in shlwapi.
+Evidence (winedump export table of 8.1's propsys.dll): ordinals 400-438
+exist except 401 and 419; 423-434, 437 and 438 have no name; 435 is
+PropVariantToWinRTPropertyValue and 436 WinRTPropertyValueToPropVariant
+(also imported by number by shell32); 430 has the same address as 418, so
+it is the same function; 431 forwards to SHUNIMPL ordinal 427.
+Change: reserve 423-438 as stubs (435 and 436 with their names), so a call
+reports "Unimplemented function propsys.dll.<n>" and the numbers stay
+fixed. 430, like 418, stays a stub until something calls it.
+---
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -20,6 +20,22 @@
+ 420 stub @
+ 421 stub @
+ 422 stub @
++423 stub -noname PROPSYS_423
++424 stub -noname PROPSYS_424
++425 stub -noname PROPSYS_425
++426 stub -noname PROPSYS_426
++427 stub -noname PROPSYS_427
++428 stub -noname PROPSYS_428
++429 stub -noname PROPSYS_429
++430 stub -noname PROPSYS_430
++431 stub -noname PROPSYS_431
++432 stub -noname PROPSYS_432
++433 stub -noname PROPSYS_433
++434 stub -noname PROPSYS_434
++435 stub PropVariantToWinRTPropertyValue
++436 stub WinRTPropertyValueToPropVariant
++437 stub -noname PROPSYS_437
++438 stub -noname PROPSYS_438
+ 
+ @ stub ClearPropVariantArray
+ @ stub ClearVariantArray

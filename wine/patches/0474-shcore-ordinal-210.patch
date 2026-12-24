@@ -1,0 +1,74 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Implement ordinal 210
+
+Purpose: Windows 8.1's explorer.exe stopped at "Unimplemented function
+SHCORE.dll.210" (run 52).
+Windows behavior: Windows 8.1's SHCore.dll exports ordinal 210 with no
+name (export table, winedump), and its shlwapi.dll forwards ordinal 500
+to it. Wine has no entry for either. A logging stub in Wine (run 53)
+showed explorer calling it on its desktop thread as (buffer, L"users", 6,
+0x1ad), (buffer, L"joshua", 7, 0x1ad) and (buffer, L"Desktop", 8, 0x1ad):
+the third argument is the string length plus one. probes/ord210 on a
+Windows 8.1 VM calls it in 21 cases next to kernel32 lstrcpynW, shlwapi
+StrCpyNW and kernelbase StrCpyNXW:
+- it copies at most count - 1 characters, ends the copy with a NUL and
+  returns a pointer to that NUL; count 0 writes nothing and returns the
+  buffer; it does not pad (the same buffer bytes as all three, and the
+  same return values as StrCpyNXW, in the 17 ordinary cases);
+- count 0xffffffff and -1 copy the whole string (StrCpyNXW copies
+  nothing there), so the count is unsigned;
+- a NULL buffer or a NULL string crashes (StrCpyNXW returns safely for a
+  NULL string);
+- the fourth argument changes nothing (0, 1, 2, 3, 6, 256, 428, 429, 430
+  and 4294967295 tried);
+- the last error is left alone.
+Wine before: no ordinal 210 in shcore.spec.
+Change: shcore ordinal 210 is a three-argument copy with an unsigned
+count. Windows gives it no name; StrCpyNXUnsignedW is Wine's own.
+Evidence: the same probe under Wine gives the same shcore 210 lines as
+Windows 8.1 for all 21 cases, the two crashes included.
+---
+ dlls/shcore/main.c      | 21 +++++++++++++++++++++
+ dlls/shcore/shcore.spec |  1 +
+ 2 files changed, 22 insertions(+)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index 17ad227..fcdcd44 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -3522,3 +3522,24 @@ HRESULT WINAPI SHRegGetCLSIDKey(REFGUID clsid, const WCHAR *subkey, BOOL per_use
+     }
+     return S_OK;
+ }
++
++/*************************************************************************
++ *      StrCpyNXUnsignedW        [SHCORE.210]
++ *
++ * Windows 8.1 exports this with no name (its shlwapi ordinal 500 forwards
++ * to it); the name here is Wine's own. On Windows 8.1 it copies at most
++ * count - 1 characters, ends the copy with a NUL and returns a pointer to
++ * that NUL, like StrCpyNXW, except that count is unsigned (0xffffffff
++ * copies the whole string) and a NULL source is not checked
++ * (probes/ord210). Explorer passes a fourth argument, which changes
++ * nothing.
++ */
++WCHAR * WINAPI StrCpyNXUnsignedW(WCHAR *dst, const WCHAR *src, UINT count)
++{
++    TRACE("%p, %s, %u\n", dst, debugstr_w(src), count);
++
++    if (!count) return dst;
++    while (--count && *src) *dst++ = *src++;
++    *dst = 0;
++    return dst;
++}
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index f7d12c9..8a7a583 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -156,6 +156,7 @@
+ 192 stdcall -noname IsAppCompatModeEnabled(long)
+ 193 stdcall -noname SHGetObjectCompatFlags(ptr ptr)
+ 200 stdcall -noname GUIDFromStringW(wstr ptr)
++210 stdcall -noname StrCpyNXUnsignedW(ptr wstr long)
+ 220 stub -noname GetPhysicalDpiForDevice
+ 222 stub -noname ScaleRelativePixelsForDevice
+ 223 stub -noname PhysicalRectFromScaledRect

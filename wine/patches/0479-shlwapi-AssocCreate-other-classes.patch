@@ -1,0 +1,67 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: AssocCreate gives E_INVALIDARG for other classes
+
+Purpose: AssocCreate under Wine answers a CLSID other than
+CLSID_QueryAssociations differently from Windows 8.1.
+Windows behavior: probes/assoc on the Windows 8.1 VM:
+  AssocCreate(CLSID_ShellLink, IID_IUnknown, &p)           -> E_INVALIDARG, p untouched
+  AssocCreate(CLSID_ShellLink, IID_IQueryAssociations, &p) -> E_INVALIDARG, p untouched
+  AssocCreate(GUID_NULL, IID_IQueryAssociations, &p)       -> E_INVALIDARG, p untouched
+  AssocCreate(made-up GUID, IID_IQueryAssociations, &p)    -> E_INVALIDARG, p untouched
+Wine gave CLASS_E_CLASSNOTAVAILABLE and wrote 0 to the low 4 bytes of p.
+The other 5 cases of the probe (CLSID_QueryAssociations with
+IQueryAssociations, IUnknown, IObjectWithSite, IPersist, and a NULL out
+pointer) already matched: S_OK, S_OK, E_NOINTERFACE with p NULL,
+E_NOINTERFACE with p NULL, E_INVALIDARG.
+Change: check the CLSID together with the NULL pointer, and clear the whole
+pointer only after both checks. The tests accept the old result too.
+Under Wine (builtin shell32) probes/assoc now gives the same 9 lines as 8.1.
+---
+--- a/dlls/shlwapi/assoc.c
++++ b/dlls/shlwapi/assoc.c
+@@ -82,20 +82,18 @@
+  *
+  * NOTES
+  *  clsid  must be equal to CLSID_QueryAssociations and
+- *  refiid must be equal to IID_IQueryAssociations, IID_IUnknown or this function will fail
++ *  refiid must be equal to IID_IQueryAssociations, IID_IUnknown or this function will fail.
++ *  Any other clsid gives E_INVALIDARG and leaves *lpInterface untouched.
+  */
+ HRESULT WINAPI AssocCreate(CLSID clsid, REFIID refiid, void **lpInterface)
+ {
+   TRACE("(%s,%s,%p)\n", debugstr_guid(&clsid), debugstr_guid(refiid),
+         lpInterface);
+ 
+-  if (!lpInterface)
++  if (!lpInterface || !IsEqualGUID(&clsid, &CLSID_QueryAssociations))
+     return E_INVALIDARG;
+ 
+-  *(DWORD*)lpInterface = 0;
+-
+-  if (!IsEqualGUID(&clsid,  &CLSID_QueryAssociations))
+-    return CLASS_E_CLASSNOTAVAILABLE;
++  *lpInterface = NULL;
+ 
+   return SHCoCreateInstance( NULL, &clsid, NULL, refiid, lpInterface );
+ }
+--- a/dlls/shlwapi/tests/assoc.c
++++ b/dlls/shlwapi/tests/assoc.c
+@@ -280,9 +280,18 @@
+     ok(hr == CLASS_E_CLASSNOTAVAILABLE || hr == E_NOTIMPL || hr == E_NOINTERFACE
+         , "Unexpected result : %08lx\n", hr);
+ 
++    pqa = (IQueryAssociations *)0xdeadbeef;
+     hr = pAssocCreate(IID_NULL, &IID_IQueryAssociations, (LPVOID*)&pqa);
+     ok(hr == CLASS_E_CLASSNOTAVAILABLE || hr == E_NOTIMPL || hr == E_INVALIDARG
+         , "Unexpected result : %08lx\n", hr);
++    if (hr == E_INVALIDARG)
++        ok(pqa == (IQueryAssociations *)0xdeadbeef, "got %p\n", pqa);
++
++    pqa = (IQueryAssociations *)0xdeadbeef;
++    hr = pAssocCreate(CLSID_ShellLink, &IID_IQueryAssociations, (LPVOID*)&pqa);
++    ok(hr == CLASS_E_CLASSNOTAVAILABLE || hr == E_INVALIDARG, "Unexpected result : %08lx\n", hr);
++    if (hr == E_INVALIDARG)
++        ok(pqa == (IQueryAssociations *)0xdeadbeef, "got %p\n", pqa);
+ 
+     hr = pAssocCreate(CLSID_QueryAssociations, &IID_IQueryAssociations, (LPVOID*)&pqa);
+     ok(hr == S_OK  || hr == E_NOTIMPL /* win98 */

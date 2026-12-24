@@ -1,0 +1,41 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcrt4: Only fill empty IUnknown entries of delegated proxy vtables
+
+Purpose: with Windows 8.1's twinui.dll, explorer.exe's taskbar thread
+marshals IAnimatedPearlVisual {22b3e85f-7280-49ee-be04-99394c5df367}. On
+8.1 its proxy/stub is PSFactoryBuffer {C90250F3-4D7D-4991-9B69-A5C5BC1C2AE6}
+in actxprxy.dll (registry on 8.1, reg query). With 8.1's actxprxy.dll
+registered for it (scratch prefix), the taskbar thread faults (Wine log,
++seh +loaddll, run 74): c0000005, a write to an address inside that dll,
+at fill_delegated_proxy_table (cstub.c, from addr2line on Wine's own
+rpcrt4.dll), called from init_psfactory via NdrDllGetClassObject. Wine's
+user callback guard swallows the fault and the rest of that window
+callback is skipped.
+Evidence (scratch log in fill_delegated_proxy_table, run 75): the 8.1
+dll's vtable is in PAGE_EXECUTE_READ memory, its QueryInterface, AddRef and
+Release entries are already set and no method entry is empty. Wine's own
+actxprxy.dll vtables (10 of them) are writable, also have the three
+IUnknown entries set, and have 1 to 4 empty method entries each. 8.1's
+actxprxy.dll imports IUnknown_QueryInterface_Proxy, IUnknown_AddRef_Proxy
+and IUnknown_Release_Proxy from rpcrt4 (winedump import table).
+Change: write each of the three IUnknown entries only when it is empty,
+the same rule the method entries already follow. The vtable that
+ndr_typelib.c builds is calloc'ed, so it is still filled completely.
+---
+--- a/dlls/rpcrt4/cstub.c
++++ b/dlls/rpcrt4/cstub.c
+@@ -113,9 +113,11 @@
+         FIXME( "%lu methods not supported\n", num );
+         return FALSE;
+     }
+-    vtbl->QueryInterface = IUnknown_QueryInterface_Proxy;
+-    vtbl->AddRef = IUnknown_AddRef_Proxy;
+-    vtbl->Release = IUnknown_Release_Proxy;
++    /* Proxy dlls built for Windows can keep their vtables in read-only
++     * memory with every entry already set, so only fill empty entries. */
++    if (!vtbl->QueryInterface) vtbl->QueryInterface = IUnknown_QueryInterface_Proxy;
++    if (!vtbl->AddRef) vtbl->AddRef = IUnknown_AddRef_Proxy;
++    if (!vtbl->Release) vtbl->Release = IUnknown_Release_Proxy;
+     for (i = 0; i < num - 3; i++)
+         if (!entry[i]) entry[i] = delegating_vtbl.methods[i];
+     return TRUE;

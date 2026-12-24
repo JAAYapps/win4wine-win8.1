@@ -471,3 +471,14 @@
 0471-windows.storage-shell32-workers.patch
 0472-shcore-GUIDFromStringW.patch
 0473-shcore-SHRegGetCLSIDKey.patch
+0474-shcore-ordinal-210.patch
+0475-shlwapi-reserve-81-noname-ordinals.patch
+0476-shlwapi-ordinal-635.patch
+0477-shlwapi-IShellFolder_GetDisplayNameOf.patch
+0478-profapi-ordinal-104.patch
+0479-shlwapi-AssocCreate-other-classes.patch
+0480-ntdll-reserve-81-noname-ordinals.patch
+0481-shlwapi-AssocCreate-CoCreateInstance-workaround.patch
+0482-shcore-QuerySourceCreateFromKeyEx.patch
+0483-propsys-reserve-81-ordinals.patch
+0484-rpcrt4-fill-only-empty-proxy-vtbl-entries.patch

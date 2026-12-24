@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Reserve the noname ordinals Windows 8.1 shell32 imports
+
+Purpose: Windows 8.1's shell32.dll crashed in PathIsUNCServerShareW(1)
+on explorer's desktop thread (runs 54-65), and in every Wine process that
+loads it. A probe (probes/desktoppidl) narrowed it to one call:
+SHGetFolderPathW(CSIDL_DESKTOPDIRECTORY). The 14 cases of that probe all
+succeed on a Windows 8.1 VM.
+Cause: shell32.dll and explorer.exe import SHLWAPI.dll by ordinal (import
+tables, winedump). Twelve of those ordinals have no fixed entry in Wine's
+shlwapi.spec, so winebuild gives those numbers to name-only exports. In
+Wine's built shlwapi.dll (export table, winedump): 571 PathAddExtensionW,
+572 PathAppendA, 580 PathCommonPrefixA, 581 PathCommonPrefixW,
+616 PathIsLFNFileSpecA, 617 PathIsLFNFileSpecW, 621 PathIsPrefixW,
+635 PathIsUNCServerShareW, 639 PathIsURLW; 575, 583 and 626 are free.
+In Windows 8.1's shlwapi.dll all twelve are unnamed exports with their
+own code, and PathIsUNCServerShareW is ordinal 711.
+Windows behavior:
+- Wine relay of the probe: after shell32 formats "SessionInfo\%d" it calls
+  shlwapi.PathIsUNCServerShareW(1), straight into shlwapi (its by-name
+  import of PathIsUNCServerShareW comes from
+  api-ms-win-core-shlwapi-legacy-l1-1-0 and goes to kernelbase).
+- Process Monitor on the 8.1 VM running the same probe: at that point
+  shell32 opens HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\
+  SessionInfo\0 instead.
+- probes/uncshare on the 8.1 VM: 8.1's own PathIsUNCServerShareW faults on
+  (WCHAR *)1 and (WCHAR *)65535 too. The Wine function is right; the
+  ordinal is wrong.
+Change: give the twelve ordinals stub entries, so the named exports move to
+other numbers and a call to one of them stops with "Unimplemented function
+shlwapi.dll.<n>". Each gets implemented when a run reaches it. The names
+SHLWAPI_<n> are placeholders.
+---
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -545,9 +545,21 @@
+ 549 stdcall -noname SHCoCreateInstanceAC(ptr ptr long ptr ptr)
+ 550 stub -noname GetTemplateInfoFromHandle
+ 551 stub -noname IShellFolder_CompareIDs
++571 stub -noname SHLWAPI_571
++572 stub -noname SHLWAPI_572
++575 stub -noname SHLWAPI_575
++580 stub -noname SHLWAPI_580
++581 stub -noname SHLWAPI_581
++583 stub -noname SHLWAPI_583
+ 615 stdcall -ordinal SHCreateThreadWithHandle(ptr ptr long ptr ptr) shcore.SHCreateThreadWithHandle
++616 stub -noname SHLWAPI_616
++617 stub -noname SHLWAPI_617
++621 stub -noname SHLWAPI_621
++626 stub -noname SHLWAPI_626
+ 630 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long) shcore.#123
+ 631 stdcall -noname SHRegSetValue(long wstr wstr long long ptr long) shcore.#121
++635 stub -noname SHLWAPI_635
++639 stub -noname SHLWAPI_639
+ 
+ @ stdcall AssocCreate(int128 ptr ptr)
+ @ stdcall AssocGetPerceivedType(wstr ptr ptr ptr)

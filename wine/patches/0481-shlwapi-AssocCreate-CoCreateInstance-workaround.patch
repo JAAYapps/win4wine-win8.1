@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Create the AssocCreate object with CoCreateInstance (workaround)
+
+Purpose: WORKAROUND, NOT WINDOWS 8.1 BEHAVIOR. With Windows 8.1's
+shell32.dll, Wine's AssocCreate calls 8.1's SHCoCreateInstance (shell32
+ordinal 102), and that call never returns: the thread spins at full CPU and
+calls nothing in Wine (relay with an empty exclude list, +seh: no calls, no
+exceptions, one thread). probes/assoc: under Wine 8.1's shell32 ordinal
+102 hangs for every class tried (CLSID_ShellLink, GUID_NULL, a made-up
+GUID, CLSID_ShellDesktop, CLSID_MyComputer, CLSID_QueryAssociations); on
+the Windows 8.1 VM it returns at once (S_OK, or 0x80040154 for the two
+unregistered GUIDs). The cause is inside 8.1 code and is not known.
+This blocked SHGetKnownFolderIDList and other calls in probes/desktoppidl
+(7 of 14 cases) and Wine's own winemenubuilder.exe.
+Windows behavior: Process Monitor on the VM (procmon/probe-assoc.csv),
+one process each:
+- AssocCreate(CLSID_QueryAssociations, ...) and shell32 ordinal 102 with
+  the same class read nothing under HKCR\CLSID\{A07034FD-...};
+- CoCreateInstance with the same class reads that key 65 times and loads
+  clbcatq.dll.
+So 8.1's AssocCreate does not go through the COM registry; it may well go
+through shell32 ordinal 102, which 8.1's shlwapi imports. This patch makes
+Wine use CoCreateInstance instead, which gives the same object (S_OK in
+all three ways on 8.1 and under Wine) without calling 8.1's ordinal 102.
+Drop this patch once the ordinal 102 hang is understood.
+---
+--- a/dlls/shlwapi/assoc.c
++++ b/dlls/shlwapi/assoc.c
+@@ -95,7 +95,9 @@
+ 
+   *lpInterface = NULL;
+ 
+-  return SHCoCreateInstance( NULL, &clsid, NULL, refiid, lpInterface );
++  /* Not what Windows 8.1 does (it reads no COM registration here), but
++   * Windows 8.1's shell32 SHCoCreateInstance never returns under Wine. */
++  return CoCreateInstance( &clsid, NULL, CLSCTX_INPROC_SERVER, refiid, lpInterface );
+ }
+ 
+ /*************************************************************************

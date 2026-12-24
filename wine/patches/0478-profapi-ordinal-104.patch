@@ -1,0 +1,244 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] profapi: Implement ordinal 104 (profile folders by number)
+
+Purpose: Windows 8.1's shell32.dll, twinapi.dll and userenv.dll import
+profapi.dll ordinal 104 (import tables, winedump); in Windows 8.1's
+profapi.dll it is an unnamed export with its own code. Under Wine a process
+that loads 8.1's shell32 stopped at "Unimplemented function
+profapi.dll.104" (probes/desktoppidl).
+Windows behavior: a logging stub in Wine showed shell32 calling it as
+(5, L"S-1-5-21-0-0-0-1000", zeroed buffer, 4096, -2, 0). probes/l3 on the
+Windows 8.1 VM:
+- the result is an HRESULT; the 1st argument picks the folder:
+  1 C:\Users, 2 C:\Users\Default, 3 C:\Users\Public, 4 C:\ProgramData,
+  5 the SID's profile, 6 its AppData\Local, 7 its AppData\Roaming,
+  8 its AppData\Local; 0, 9 and 10 give 0x80070032 (ERROR_NOT_SUPPORTED);
+- the 4th argument is the buffer size in characters: 0, 1 and 10 give
+  0x8007007a, and with 10 the buffer holds the first 9 characters and a NUL;
+- a SID with no profile gives 0x80070002; a NULL SID means the caller;
+- the 5th argument -2 or 0 makes no difference.
+Process Monitor on the VM (procmon/probe-profapi104.csv), one id at a time:
+1-4 read HKLM\...\Windows NT\CurrentVersion\ProfileList values
+ProfilesDirectory, Default, Public, ProgramData (REG_EXPAND_SZ,
+%SystemDrive%); 5 reads ProfileList\<SID>\ProfileImagePath; 6 and 7 read
+HKU\<SID>\...\Explorer\User Shell Folders "Local AppData" / "AppData"
+(%USERPROFILE%\...) and then the SID's ProfileImagePath; 8 reads only
+ProfileImagePath.
+Under Wine probes/l3 gives the same results, except: the paths come from
+Wine's prefix (C:\users\<user>), Wine's ProfileList has no "Default"
+value so 2 gives 0x80070002, and 8.1 leaves last error 1008 or 0 after
+some calls. The name GetProfileFolderPathById is a placeholder.
+---
+diff --git a/dlls/profapi/Makefile.in b/dlls/profapi/Makefile.in
+index 726f575..b99eacf 100644
+--- a/dlls/profapi/Makefile.in
++++ b/dlls/profapi/Makefile.in
+@@ -1 +1,5 @@
+ MODULE    = profapi.dll
++IMPORTS   = advapi32
++
++SOURCES = \
++	main.c
+diff --git a/b/dlls/profapi/main.c b/dlls/profapi/main.c
+new file mode 100644
+index 0000000..02b9a6d
+--- /dev/null
++++ b/dlls/profapi/main.c
+@@ -0,0 +1,184 @@
++/*
++ * profapi
++ *
++ * Copyright 2026 win4wine
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winreg.h"
++#include "sddl.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(profapi);
++
++static const WCHAR profile_list[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
++
++/* read a REG_SZ / REG_EXPAND_SZ value and expand it; returns a Win32 error */
++static DWORD read_path( HKEY root, const WCHAR *subkey, const WCHAR *value, WCHAR **out )
++{
++    DWORD size = 0, err;
++    WCHAR *raw, *exp;
++
++    err = RegGetValueW( root, subkey, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, NULL, &size );
++    if (err) return err;
++    if (!(raw = malloc( size ))) return ERROR_OUTOFMEMORY;
++    err = RegGetValueW( root, subkey, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, raw, &size );
++    if (err) { free( raw ); return err; }
++    size = ExpandEnvironmentStringsW( raw, NULL, 0 );
++    if (!(exp = malloc( size * sizeof(WCHAR) ))) { free( raw ); return ERROR_OUTOFMEMORY; }
++    ExpandEnvironmentStringsW( raw, exp, size );
++    free( raw );
++    *out = exp;
++    return ERROR_SUCCESS;
++}
++
++static DWORD profile_path( const WCHAR *sid, WCHAR **out )
++{
++    WCHAR *key;
++    DWORD err;
++
++    if (!(key = malloc( (wcslen( profile_list ) + wcslen( sid ) + 2) * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
++    wcscpy( key, profile_list );
++    wcscat( key, L"\\" );
++    wcscat( key, sid );
++    err = read_path( HKEY_LOCAL_MACHINE, key, L"ProfileImagePath", out );
++    free( key );
++    return err;
++}
++
++/* a User Shell Folders value of the user, with %USERPROFILE% standing for that user's profile */
++static DWORD user_shell_folder( const WCHAR *sid, const WCHAR *value, WCHAR **out )
++{
++    static const WCHAR usf[] = L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
++    static const WCHAR userprofile[] = L"%USERPROFILE%";
++    WCHAR *key, *raw = NULL, *profile = NULL, *res;
++    DWORD size = 0, err;
++    size_t len = wcslen( userprofile );
++
++    if (!(key = malloc( (wcslen( sid ) + wcslen( usf ) + 1) * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
++    wcscpy( key, sid );
++    wcscat( key, usf );
++    err = RegGetValueW( HKEY_USERS, key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, NULL, &size );
++    if (!err && !(raw = malloc( size ))) err = ERROR_OUTOFMEMORY;
++    if (!err) err = RegGetValueW( HKEY_USERS, key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, raw, &size );
++    free( key );
++    if (err) { free( raw ); return err; }
++
++    if (!wcsnicmp( raw, userprofile, len ))
++    {
++        if ((err = profile_path( sid, &profile ))) { free( raw ); return err; }
++        if (!(res = malloc( (wcslen( profile ) + wcslen( raw + len ) + 1) * sizeof(WCHAR) )))
++        {
++            free( raw ); free( profile );
++            return ERROR_OUTOFMEMORY;
++        }
++        wcscpy( res, profile );
++        wcscat( res, raw + len );
++        free( raw ); free( profile );
++        raw = res;
++    }
++    size = ExpandEnvironmentStringsW( raw, NULL, 0 );
++    if (!(res = malloc( size * sizeof(WCHAR) ))) { free( raw ); return ERROR_OUTOFMEMORY; }
++    ExpandEnvironmentStringsW( raw, res, size );
++    free( raw );
++    *out = res;
++    return ERROR_SUCCESS;
++}
++
++static WCHAR *current_user_sid(void)
++{
++    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    WCHAR *str, *ret = NULL;
++    HANDLE token;
++    DWORD len;
++
++    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token )) return NULL;
++    if (GetTokenInformation( token, TokenUser, buffer, sizeof(buffer), &len ) &&
++        ConvertSidToStringSidW( ((TOKEN_USER *)buffer)->User.Sid, &str ))
++    {
++        ret = wcsdup( str );
++        LocalFree( str );
++    }
++    CloseHandle( token );
++    return ret;
++}
++
++/***********************************************************************
++ *              GetProfileFolderPathById (PROFAPI.104)
++ *
++ * Profile folders by number: 1 profiles directory, 2 default profile,
++ * 3 public profile, 4 ProgramData (all from ProfileList), 5 the profile of
++ * the SID (NULL: the caller), 6 its Local AppData and 7 its AppData (User
++ * Shell Folders), 8 its profile + "\AppData\Local". size is in characters;
++ * a short buffer gets as much as fits.
++ */
++HRESULT WINAPI GetProfileFolderPathById( DWORD id, const WCHAR *sid, WCHAR *buffer, DWORD size, HANDLE token, DWORD reserved )
++{
++    WCHAR *path = NULL, *own = NULL;
++    DWORD err;
++    size_t len;
++
++    TRACE( "%lu, %s, %p, %lu, %p, %#lx\n", id, debugstr_w(sid), buffer, size, token, reserved );
++
++    if (id < 1 || id > 8) return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
++
++    if (id >= 5 && !sid)
++    {
++        if (!(own = current_user_sid())) return HRESULT_FROM_WIN32( ERROR_NO_TOKEN );
++        sid = own;
++    }
++
++    switch (id)
++    {
++    case 1: err = read_path( HKEY_LOCAL_MACHINE, profile_list, L"ProfilesDirectory", &path ); break;
++    case 2: err = read_path( HKEY_LOCAL_MACHINE, profile_list, L"Default", &path ); break;
++    case 3: err = read_path( HKEY_LOCAL_MACHINE, profile_list, L"Public", &path ); break;
++    case 4: err = read_path( HKEY_LOCAL_MACHINE, profile_list, L"ProgramData", &path ); break;
++    case 5: err = profile_path( sid, &path ); break;
++    case 6: err = user_shell_folder( sid, L"Local AppData", &path ); break;
++    case 7: err = user_shell_folder( sid, L"AppData", &path ); break;
++    default:
++        if (!(err = profile_path( sid, &path )))
++        {
++            WCHAR *p = realloc( path, (wcslen( path ) + 16) * sizeof(WCHAR) );
++            if (p) { path = p; wcscat( path, L"\\AppData\\Local" ); }
++            else err = ERROR_OUTOFMEMORY;
++        }
++        break;
++    }
++    free( own );
++    if (err) { free( path ); return HRESULT_FROM_WIN32( err ); }
++
++    len = wcslen( path );
++    if (len + 1 > size)
++    {
++        if (size)
++        {
++            memcpy( buffer, path, (size - 1) * sizeof(WCHAR) );
++            buffer[size - 1] = 0;
++        }
++        free( path );
++        return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
++    }
++    memcpy( buffer, path, (len + 1) * sizeof(WCHAR) );
++    free( path );
++    return S_OK;
++}
+diff --git a/dlls/profapi/profapi.spec b/dlls/profapi/profapi.spec
+index 529aaac..3319b1a 100644
+--- a/dlls/profapi/profapi.spec
++++ b/dlls/profapi/profapi.spec
+@@ -1,7 +1,7 @@
+ 101 stub -noname @
+ 102 stub -noname @
+ 103 stub -noname @
+-104 stub -noname @
++104 stdcall -noname GetProfileFolderPathById(long wstr ptr long ptr long)
+ 105 stub -noname @
+ 106 stub -noname @
+ 107 stub -noname @
