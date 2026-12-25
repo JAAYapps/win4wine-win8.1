@@ -1,0 +1,80 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Add ordinal 430, the kind names of a file extension
+
+Purpose: Windows 8.1's shell32 aborts when it lists a folder that holds a
+file: "unimplemented function propsys.dll.PROPSYS_430" (Wine log, kfspin
+mode 47 on a folder with one empty one.txt).
+Arguments (Wine log of what shell32 passes into a logging stand-in for the
+stub, probes/propsys430/shell32-args.txt): the file's extension (".txt"),
+a pointer to a pointer on its stack, a pointer to a small structure, and
+NULL. Windows 8.1 exports ordinal 430 by ordinal only (winedump), and no
+public header names it, so it keeps the name PROPSYS_430.
+Windows behavior (probe program on real Windows 8.1 calling ordinal 430,
+probes/propsys430/pr430.c, win81.txt; registry test values were added and
+deleted again):
+- It returns S_OK and a string with the value named by the extension under
+  HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\KindMap:
+  ".txt" gives "document", ".exe" "program", ".jpg" "picture", ".mp3"
+  "music", ".lnk" "link"; a test value "game;picture" comes back whole.
+- Upper case extensions find the same value; HKCU's KindMap is not read.
+- The string comes from the COM task allocator (IMalloc DidAlloc is 1, its
+  size is the length plus the terminator).
+- No value, or an empty value, gives HRESULT_FROM_WIN32(ERROR_NO_DATA) and
+  NULL; an empty extension gives TYPE_E_ELEMENTNOTFOUND and NULL; "txt"
+  without its dot is just a missing value.
+- The third argument is not changed, and NULL there works the same.
+Wine after (same probe, copy prefix with the same test values,
+probes/propsys430/wine.txt): the same results, except that Wine's KindMap
+key is empty, so real extensions find nothing.
+Not verified against Windows (chosen here): a NULL extension is treated
+like an empty one; REG_EXPAND_SZ values are expanded (Windows 8.1 did too,
+but its result was in lower case); values of other types are not read
+(Windows 8.1 returned their raw bytes as a string).
+---
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -28,7 +28,7 @@
+ 427 stub -noname PROPSYS_427
+ 428 stub -noname PROPSYS_428
+ 429 stub -noname PROPSYS_429
+-430 stub -noname PROPSYS_430
++430 stdcall -noname PROPSYS_430(wstr ptr ptr ptr)
+ 431 stub -noname PROPSYS_431
+ 432 stub -noname PROPSYS_432
+ 433 stub -noname PROPSYS_433
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -1323,3 +1323,33 @@
+     return E_NOTIMPL;
+ }
+ #endif
++
++
++/***********************************************************************
++ *           PROPSYS_430   (PROPSYS.430)
++ *
++ * Undocumented, exported by ordinal only. Gives the kind names of a file
++ * extension (for example "document" for ".txt"), as kept in the KindMap key,
++ * in a string from CoTaskMemAlloc. The last two arguments are not used.
++ */
++HRESULT WINAPI PROPSYS_430(const WCHAR *ext, WCHAR **kind, void *unknown1, void *unknown2)
++{
++    static const WCHAR kindmapW[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\KindMap";
++    DWORD size = 0;
++    WCHAR *buf;
++
++    TRACE("%s, %p, %p, %p\n", debugstr_w(ext), kind, unknown1, unknown2);
++
++    *kind = NULL;
++    if (!ext || !*ext) return TYPE_E_ELEMENTNOTFOUND;
++    if (SHRegGetValueW(HKEY_LOCAL_MACHINE, kindmapW, ext, SRRF_RT_REG_SZ, NULL, NULL, &size) || size <= sizeof(WCHAR))
++        return HRESULT_FROM_WIN32(ERROR_NO_DATA);
++    if (!(buf = CoTaskMemAlloc(size))) return E_OUTOFMEMORY;
++    if (SHRegGetValueW(HKEY_LOCAL_MACHINE, kindmapW, ext, SRRF_RT_REG_SZ, NULL, buf, &size) || !*buf)
++    {
++        CoTaskMemFree(buf);
++        return HRESULT_FROM_WIN32(ERROR_NO_DATA);
++    }
++    *kind = buf;
++    return S_OK;
++}
