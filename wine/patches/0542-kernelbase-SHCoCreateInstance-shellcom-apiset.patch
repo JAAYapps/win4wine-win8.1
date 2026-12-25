@@ -1,0 +1,132 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Add SHCoCreateInstance and serve the shell COM API set
+
+Purpose: Windows 8.1's shell32 loops forever, without calling into Wine,
+whenever it creates a COM object (first seen as 8.1 explorer and folder
+walks that never return; smallest case: calling shell32 ordinal 102
+SHCoCreateInstance from a probe, probes/shcoci/shcoci.c, shcoci.txt).
+Cause (import table and API behavior only):
+- 8.1 shell32 imports SHCoCreateInstance from the API set
+  api-ms-win-shell-shellcom-l1-1-0 (winedump -j import of shell32.dll).
+- On real Windows 8.1 that API set loads as KERNELBASE.dll, and its
+  SHCoCreateInstance lives in KERNELBASE, at a different address from
+  shell32's ordinal 102 (probe calling LoadLibrary, GetModuleFileName and
+  GetProcAddress, probes/shcoci/apiset.c, apiset.txt). 8.1's KernelBase.dll
+  exports SHCoCreateInstance by name (winedump -j export).
+- Wine mapped the API set to shell32.dll (apisetschema.spec), so with 8.1's
+  shell32 the import leads back to shell32's own export: the probe finds the
+  API set's SHCoCreateInstance at the same address as shell32 ordinal 102.
+- Under Wine the loop makes no call at all, including the functions +relay
+  hides by default and the ones it never shows (counters in Wine's own
+  GetCurrentThreadId and friends), and raises no exception (+seh).
+Windows behavior (probe calling KERNELBASE's SHCoCreateInstance by name on
+real Windows 8.1, probes/shcoci/kbshcoci.c; the same answers as shell32
+ordinal 102, probes/shcoci/shcoci3.c, shcoci3.txt):
+- Shell Link {00021401-0000-0000-C000-000000000046} with IShellLinkW or
+  IUnknown: S_OK and an object; an interface it lacks: E_NOINTERFACE.
+- The cache manager {1F486A52-3CB1-48FD-8F50-B8DC300D9F9D}: S_OK, an object.
+- An unregistered class, or a class of all zeros: REGDB_E_CLASSNOTREG.
+- A string in the first argument that is not a class (a DLL path, existing
+  or not): CO_E_CLASSSTRING.
+- It works without CoInitialize (probes/shcoci/shcoci2.c).
+- Process Monitor on 8.1: the class is looked up under
+  HKCR\CLSID\{class}\InprocServer32 and that DLL is loaded.
+Wine after (same probes, probes/shcoci/wine-after-0542.txt): the API set
+loads as kernelbase.dll, the answers above match, and 8.1 shell32's folder
+walks that spun before (a SYSTEM folder, C:\Windows, C:\Users) list.
+Not matched or not verified against Windows (chosen here):
+- An outer object (aggregation) with Shell Link gives the class factory's
+  CLASS_E_NOAGGREGATION; Windows 8.1 gave CLASS_E_CLASSNOTAVAILABLE.
+- A NULL output pointer gives E_POINTER; Windows 8.1 crashed.
+- Only InprocServer32 is read; Windows 8.1 also looked at TreatAs and
+  InprocHandler32 (Process Monitor), which this does not follow.
+- The mapping is changed for every shell setting, not only for Windows 8.1;
+  no Wine module imports this API set.
+---
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -318,7 +318,7 @@
+ apiset api-ms-win-shell-namespace-l1-1-1 = windows.storage.dll
+ apiset api-ms-win-shell-shdirectory-l1-1-0 = shcore.dll
+ apiset api-ms-win-shell-shell32legacy-shdirectory-l1-1-0 =
+-apiset api-ms-win-shell-shellcom-l1-1-0 = shell32.dll
++apiset api-ms-win-shell-shellcom-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-shell-shellfolders-l1-1-0 = windows.storage.dll
+ apiset api-ms-win-shlwapi-ie-l1-1-0 = shlwapi.dll
+ apiset api-ms-win-shlwapi-winrt-storage-l1-1-1 = shlwapi.dll
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -1410,7 +1410,7 @@
+ @ stdcall ResumeThread(long)
+ @ stdcall RevertToSelf()
+ # @ stub RsopLoggingEnabledInternal
+-# @ stub SHCoCreateInstance
++@ stdcall SHCoCreateInstance(wstr ptr ptr ptr ptr)
+ @ stdcall SHExpandEnvironmentStringsA(str ptr long) ExpandEnvironmentStringsA
+ @ stdcall SHExpandEnvironmentStringsW(wstr ptr long) ExpandEnvironmentStringsW
+ @ stdcall SHLoadIndirectString(wstr ptr long ptr)
+--- a/dlls/kernelbase/main.c
++++ b/dlls/kernelbase/main.c
+@@ -636,3 +636,62 @@
+     *buflen = 0;
+     return E_NOT_SUFFICIENT_BUFFER;
+ }
++
++
++/***********************************************************************
++ *           SHCoCreateInstance   (kernelbase.@)
++ *
++ * Windows 8.1 serves the api-ms-win-shell-shellcom-l1-1-0 API set from
++ * kernelbase. Creates an in-process object from the DLL registered under
++ * HKCR\CLSID\{clsid}\InprocServer32, without needing CoInitialize. A class
++ * string, when given, is used instead of the class pointer.
++ */
++HRESULT WINAPI SHCoCreateInstance( const WCHAR *clsid_str, const CLSID *clsid, IUnknown *outer, REFIID riid, void **obj )
++{
++    HRESULT (WINAPI *clsid_from_string)( const WCHAR *, CLSID * );
++    HRESULT (WINAPI *get_class_object)( REFCLSID, REFIID, void ** );
++    WCHAR key[80], path[MAX_PATH], expanded[MAX_PATH];
++    DWORD size = sizeof(path) - sizeof(WCHAR), type;
++    IClassFactory *factory;
++    HMODULE module;
++    CLSID id;
++    HKEY hkey;
++    HRESULT hr;
++
++    TRACE( "%s, %s, %p, %s, %p\n", debugstr_w(clsid_str), debugstr_guid(clsid), outer, debugstr_guid(riid), obj );
++
++    if (!obj) return E_POINTER;
++    *obj = NULL;
++
++    if (clsid_str)
++    {
++        clsid_from_string = (void *)GetProcAddress( LoadLibraryW( L"combase.dll" ), "CLSIDFromString" );
++        if (!clsid_from_string || FAILED(clsid_from_string( clsid_str, &id ))) return CO_E_CLASSSTRING;
++        clsid = &id;
++    }
++    if (!clsid) return REGDB_E_CLASSNOTREG;
++
++    swprintf( key, ARRAY_SIZE(key), L"CLSID\\{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\InprocServer32",
++              clsid->Data1, clsid->Data2, clsid->Data3, clsid->Data4[0], clsid->Data4[1], clsid->Data4[2],
++              clsid->Data4[3], clsid->Data4[4], clsid->Data4[5], clsid->Data4[6], clsid->Data4[7] );
++    if (RegOpenKeyExW( HKEY_CLASSES_ROOT, key, 0, KEY_READ, &hkey )) return REGDB_E_CLASSNOTREG;
++    memset( path, 0, sizeof(path) );
++    if (RegQueryValueExW( hkey, NULL, NULL, &type, (BYTE *)path, &size ) || (type != REG_SZ && type != REG_EXPAND_SZ))
++    {
++        RegCloseKey( hkey );
++        return REGDB_E_CLASSNOTREG;
++    }
++    RegCloseKey( hkey );
++    if (!ExpandEnvironmentStringsW( path, expanded, ARRAY_SIZE(expanded) )) return REGDB_E_CLASSNOTREG;
++
++    if (!(module = LoadLibraryExW( expanded, NULL, 0 ))) return REGDB_E_CLASSNOTREG;
++    if (!(get_class_object = (void *)GetProcAddress( module, "DllGetClassObject" )))
++    {
++        FreeLibrary( module );
++        return REGDB_E_CLASSNOTREG;
++    }
++    if (FAILED(hr = get_class_object( clsid, &IID_IClassFactory, (void **)&factory ))) return hr;
++    hr = IClassFactory_CreateInstance( factory, outer, riid, obj );
++    IClassFactory_Release( factory );
++    return hr;
++}

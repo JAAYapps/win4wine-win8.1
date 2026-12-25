@@ -539,3 +539,4 @@
 0539-propsys-PSPropertyBag_ReadDWORD.patch
 0540-propsys-PSPropertyBag-Read-functions.patch
 0541-propsys-ordinal-430-KindMap.patch
+0542-kernelbase-SHCoCreateInstance-shellcom-apiset.patch
