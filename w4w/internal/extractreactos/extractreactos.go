@@ -38,7 +38,7 @@ const (
 
 var settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "mmsys.cpl", "sndvol32.exe", "powercfg.cpl",
 	"sysdm.cpl", "netid.dll", "desk.cpl", "deskadp.dll", "deskmon.dll", "stobject.dll",
-	"netshell.dll", "ncpa.cpl", "netcfgx.dll"}
+	"netshell.dll", "ncpa.cpl", "netcfgx.dll", "console.dll"}
 
 // apps are ReactOS's own accessories and games (`w4w reactos` apps),
 // with the shortcuts.inf of ReactOS's setup that names their Start menu
@@ -90,16 +90,19 @@ var files = concat(
 	each("Fonts/{}", "fonts/{}", "tahoma.ttf", "tahomabd.ttf", "Marlett.ttf", "DroidSansFallback.ttf"),
 	// ReactOS's own settings dialogs for its Control Panel (`w4w reactos`
 	// SETTINGS), whose changes reach the Linux system through the same Wine
-	// patches as XP's (0292 and 0294 to 0298): Date and Time (its Internet Time asks
-	// Wine's w32time.dll, patch 0301), Mouse and Keyboard and Sounds and Audio Devices
+	// patches as XP's (dlls-date-time-to-linux and the dlls-*-to-linux ones in
+	// wine/patches/settings): Date and Time (its Internet Time asks
+	// Wine's w32time.dll, patch w32time-linux-ntp-service), Mouse and Keyboard and Sounds and Audio Devices
 	// (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
 	// System Properties with its Computer Name tab (netid.dll), Display
 	// Properties with its adapter and monitor pages, and Network Connections
-	// (netshell.dll, netcfgx.dll; Wine patches 0311 and 0312).
+	// (netshell.dll, netcfgx.dll; Wine patches iphlpapi-dhcp-enabled-from-tcpip-parameters and
+	// setupapi-reactos-network-adapters), and the console windows' Properties and Defaults (console.dll; Wine patch
+	// conhost-rundll32-windows-property-sheet).
 	each("system32/{}", "settings/{}", settings...),
 	// TCP/IP's names for Network Connections (`w4w reactos` network).
 	[]pair{{"inf/nettcpip.inf", "inf/nettcpip.inf"}},
-	// The Hardware tabs' mouse and keyboard devices (Wine patch 0366).
+	// The Hardware tabs' mouse and keyboard devices (Wine patch setupapi-input-devices).
 	each("inf/{}", "inf/{}", "msmouse.inf", "keyboard.inf", "input.inf"),
 	[]pair{
 		// The cursors are read from user32.dll's resources (greeter/cursors.c).
@@ -108,6 +111,8 @@ var files = concat(
 		{"system32/credui.dll", "resources/credui.dll"},
 		// The device classes' icons (`w4w reactos`'s placeSettings).
 		{"system32/setupapi.dll", "resources/setupapi.dll"},
+		// The lines of the logon and log-off screens (greeter/ros-splash.c).
+		{"system32/winlogon.exe", "resources/winlogon.exe"},
 	},
 	each("system32/{}", "apps/{}", apps...),
 	[]pair{

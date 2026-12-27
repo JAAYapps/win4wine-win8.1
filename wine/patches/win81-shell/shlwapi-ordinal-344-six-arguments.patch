@@ -1,0 +1,68 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Forward ordinal 344 (SHRegGetCLSIDKeyW) to shcore ordinal 120
+
+Purpose: Windows 8.1's ExplorerFrame.dll imports shlwapi ordinal 344 by
+number (winedump import table) and explorer.exe calls it while it builds the
+desktop with six arguments (run 107, +relay): ({682159D9-...}
+CLSID_DesktopExplorerHost, NULL, 0, 0, 1, pointer). Wine's ordinal 344 was
+the older five-argument SHRegGetCLSIDKeyW, which took the access value 1 as
+the HKEY pointer and crashed in RegOpenKeyExW writing to address 1.
+Windows behavior: Windows 8.1's shlwapi exports ordinal 344 with no name and
+no forward (export table, winedump). probes/clsidkey on a Windows 8.1 VM
+(the probe behind patch shcore-SHRegGetCLSIDKey; win81.txt cases 17 to 21): called with five
+arguments it crashes the process (0xc0000005); called with six (clsid,
+subkey, per_user, create, access, key) it gives the same results as shcore
+ordinal 120 (HKCR\CLSID\{clsid}\subkey, or the per-user
+Explorer\CLSID key, created when asked, opened with the access given).
+Change: ordinal 344 is forwarded to shcore ordinal 120 (patch shcore-SHRegGetCLSIDKey). The
+five-argument code stays as a private helper of SHRegGetCLSIDKeyA (ordinal
+343), which keeps its form; on 8.1 ordinal 343 forwards to SHUNIMPL.
+Tradeoff: a caller of ordinal 344 written for the older five-argument form
+now fails the same way it does on Windows 8.1.
+Evidence: the same probe under Wine gives the same results for cases 17 to
+21 except handle values, the case of the root key names (\REGISTRY\Machine
+against \REGISTRY\MACHINE) and the user SID.
+---
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -341,7 +341,7 @@
+ 341 stdcall -noname FindNextFileWrapW(long ptr) kernel32.FindNextFileW
+ 342 stdcall -noname SHInterlockedCompareExchange(ptr ptr ptr)
+ 343 stdcall -noname SHRegGetCLSIDKeyA(ptr str long long ptr)
+-344 stdcall -noname SHRegGetCLSIDKeyW(ptr wstr long long ptr)
++344 stdcall -noname SHRegGetCLSIDKeyW(ptr wstr long long long ptr) shcore.#120
+ 345 stdcall -ordinal SHAnsiToAnsi(str ptr long) shcore.SHAnsiToAnsi
+ 346 stdcall -ordinal SHUnicodeToUnicode(wstr ptr long) shcore.SHUnicodeToUnicode
+ 347 stdcall -noname RegDeleteValueWrapW(long wstr) advapi32.RegDeleteValueW
+--- a/dlls/shlwapi/reg.c
++++ b/dlls/shlwapi/reg.c
+@@ -36,7 +36,7 @@
+ static const DWORD dwLenMimeDbContent = 27; /* strlen of szMimeDbContentA/W */
+ 
+ INT     WINAPI SHStringFromGUIDW(REFGUID,LPWSTR,INT);
+-HRESULT WINAPI SHRegGetCLSIDKeyW(REFGUID,LPCWSTR,BOOL,BOOL,PHKEY);
++static HRESULT get_clsid_key(REFGUID,LPCWSTR,BOOL,BOOL,PHKEY);
+ 
+ /*************************************************************************
+  * SHDeleteOrphanKeyA   [SHLWAPI.@]
+@@ -460,15 +460,13 @@
+   if (lpszValue)
+     MultiByteToWideChar(CP_ACP, 0, lpszValue, -1, szValue, ARRAY_SIZE(szValue));
+ 
+-  return SHRegGetCLSIDKeyW(guid, lpszValue ? szValue : NULL, bUseHKCU, bCreate, phKey);
++  return get_clsid_key(guid, lpszValue ? szValue : NULL, bUseHKCU, bCreate, phKey);
+ }
+ 
+-/*************************************************************************
+- *      @	[SHLWAPI.344]
+- *
+- * Unicode version of SHRegGetCLSIDKeyA.
+- */
+-HRESULT WINAPI SHRegGetCLSIDKeyW(REFGUID guid, LPCWSTR lpszValue, BOOL bUseHKCU,
++/* The older five-argument form, kept for SHRegGetCLSIDKeyA. Ordinal 344
++ * (SHRegGetCLSIDKeyW) is forwarded to shcore ordinal 120, which takes an
++ * access argument as well, as Windows 8.1's ordinal 344 does. */
++static HRESULT get_clsid_key(REFGUID guid, LPCWSTR lpszValue, BOOL bUseHKCU,
+                            BOOL bCreate, PHKEY phKey)
+ {
+   static const WCHAR szClassIdKey[] = { 'S','o','f','t','w','a','r','e','\\',

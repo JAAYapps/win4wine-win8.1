@@ -60,6 +60,9 @@ RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache
         if ((data = res_find(a->msgina, RT_BITMAP, 20001, &size)))
             a->bar = bitmap_decode(data, size, KEY_NONE, FALSE, FALSE);
     }
+    path = g_build_filename(root, "resources/winlogon.exe", NULL);
+    a->winlogon = g_file_test(path, G_FILE_TEST_EXISTS) ? res_open(path) : NULL;
+    g_free(path);
     char *contents = NULL;
     path = g_build_filename(root, "wallpaper/Nebula.bmp", NULL);
     if (g_file_get_contents(path, &contents, &size, NULL))
@@ -79,10 +82,11 @@ RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache
     return a;
 }
 
-char *ros_string(const RosAssets *a, guint32 number)
+static char *string_of(const Resources *resources, guint32 number, guint32 language)
 {
     gsize size, position = 0;
-    const guint8 *block = res_find_in(a->msgina, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1), a->language, &size);
+    const guint8 *block = resources ? res_find_in(resources, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1),
+                                                  language, &size) : NULL;
     if (!block)
         return g_strdup("");
     for (guint32 i = 0; i < number % 16; i++) {
@@ -97,6 +101,16 @@ char *ros_string(const RosAssets *a, guint32 number)
         return g_strdup("");
     char *text = g_convert((const char *)block + position + 2, length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
     return text ? text : g_strdup("");
+}
+
+char *ros_string(const RosAssets *a, guint32 number)
+{
+    return string_of(a->msgina, number, a->language);
+}
+
+char *ros_winlogon_string(const RosAssets *a, guint32 number)
+{
+    return string_of(a->winlogon, number, a->language);
 }
 
 /* ---- text ---------------------------------------------------------------------------------- */
@@ -182,7 +196,7 @@ static int text_height(RosScreen *s)
 typedef struct {
     const guint8 *color;   /* NULL: the text's */
     gboolean bold, center, wrap;
-    int width, height;     /* -1: none */
+    int width, height;     /* -1: none; a wrapped text's height is where it ends, with "..." */
 } Style;
 #define STYLE ((Style){NULL, FALSE, FALSE, FALSE, -1, -1})
 
@@ -201,8 +215,33 @@ static int text_at(RosScreen *s, cairo_t *cr, const char *text, int x, int y, St
     if (style.height >= 0 && !style.wrap)
         y += floor_div(style.height - extent.height, 2);
     classic_rgb(cr, style.color ? style.color : CLASSIC_TEXT);
-    cairo_move_to(cr, x, y);
-    pango_cairo_show_layout(cr, layout);
+    if (style.wrap && style.width > 0 && style.height > 0) {
+        /* A static control's lines are the font's height apart (also those with letters
+         * of another font, which Pango alone puts further apart), as many as end inside
+         * the height and at least one; where there are more, the last of them is the rest
+         * of the text on one line, ending with "...". */
+        int count = pango_layout_get_line_count(layout), fit = CLAMP(style.height / s->base_y, 1, count);
+        int baseline = PANGO_PIXELS(pango_layout_get_baseline(layout));
+        for (int i = 0; i < fit; i++) {
+            PangoLayoutLine *line = pango_layout_get_line_readonly(layout, i);
+            PangoLayout *rest = NULL;
+            if (i == fit - 1 && fit < count) {
+                char *joined = g_strdup(pango_layout_get_text(layout) + line->start_index);
+                rest = pango_layout_copy(layout);
+                pango_layout_set_text(rest, g_strdelimit(joined, "\r\n", ' '), -1);
+                pango_layout_set_ellipsize(rest, PANGO_ELLIPSIZE_END);
+                line = pango_layout_get_line_readonly(rest, 0);
+                g_free(joined);
+            }
+            cairo_move_to(cr, x, y + baseline + i * s->base_y);
+            pango_cairo_show_layout_line(cr, line);
+            if (rest)
+                g_object_unref(rest);
+        }
+    } else {
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, layout);
+    }
     g_object_unref(layout);
     return extent.width;
 }
@@ -227,7 +266,7 @@ static const ResDialog *template_of(RosScreen *s, guint32 number)
 static const ResDialog *current(RosScreen *s)
 {
     static const guint32 numbers[] = {0, ROS_IDD_WELCOME, ROS_IDD_LOGON, ROS_IDD_SHUTDOWN, ROS_IDD_LOCKED,
-                                      ROS_IDD_UNLOCK};
+                                      ROS_IDD_UNLOCK, ROS_IDD_STATUS};
     return s->page == ROS_NONE ? NULL : template_of(s, numbers[s->page]);
 }
 
@@ -245,6 +284,7 @@ RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domai
     s->actions[1][0] = ROS_IDS_RESTART, s->actions[1][1] = ROS_IDS_RESTART_DESC;
     s->action_count = 2;
     s->lock_message = g_strdup("");
+    s->status = g_strdup("");
     const ResDialog *logon = template_of(s, ROS_IDD_LOGON);
     const char *face = logon ? logon->face : NULL;
     s->family = face && !strcmp(face, "MS UI Gothic") ? "Tahoma, Droid Sans Fallback" : "Tahoma";
@@ -283,10 +323,21 @@ static gboolean is_kind(const ResControl *c, const char *kind)
     return !g_ascii_strcasecmp(c->kind, kind);
 }
 
+/* msgina fits the status dialog to its banner where the font of the template
+ * makes it another size (AdjustStatusMessageWindow): the bar just below the
+ * banner, the line and the bottom moved by as much. This is that distance. */
+static int status_shift(RosScreen *s, const ResDialog *t)
+{
+    const ResControl *bar = s->page == ROS_STATUS && t ? res_control(t, ROS_IDC_BAR) : NULL;
+    return bar ? s->assets->banner->height - place(s, bar).y : 0;
+}
+
 void ros_geometry(RosScreen *s, int width, int height, Rect *outer, int *client_x, int *client_y)
 {
     const ResDialog *t = current(s);
     int client_w = t ? muldiv(t->width, s->base_x, 4) : 0, client_h = t ? muldiv(t->height, s->base_y, 8) : 0;
+    if (s->page == ROS_STATUS)
+        client_w = s->assets->banner->width, client_h += status_shift(s, t);
     int outer_w = client_w + 2 * FRAME, outer_h = client_h + 2 * FRAME + CAPTION_HEIGHT + 1;
     /* Measured on ReactOS 0.4.16 at 1024x768: its logon dialogs sit 14 pixels above the centre. */
     int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h, 2) - 14);
@@ -380,6 +431,25 @@ static void paint(cairo_t *cr, cairo_surface_t *surface, int x, int y)
     cairo_paint(cr);
 }
 
+/* The bar goes round: what leaves it on the right comes back on the left. */
+void ros_draw_bar(RosScreen *s, cairo_t *cr, int x, int y)
+{
+    const Bitmap *bar = s->assets->bar;
+    cairo_save(cr);
+    cairo_rectangle(cr, x, y, bar->width, bar->height);
+    cairo_clip(cr);
+    paint(cr, bar->surface, x + s->bar % bar->width, y);
+    paint(cr, bar->surface, x + s->bar % bar->width - bar->width, y);
+    cairo_restore(cr);
+}
+
+Rect ros_bar(RosScreen *s, int width, int height)
+{
+    int cx, cy;
+    ros_geometry(s, width, height, NULL, &cx, &cy);
+    return (Rect){cx, cy + s->assets->banner->height, s->assets->bar->width, s->assets->bar->height};
+}
+
 static void frame_line(cairo_t *cr, int x, int y, int w, int h)
 {
     classic_rgb(cr, CLASSIC_TEXT);
@@ -398,6 +468,11 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
         return;
     ros_geometry(s, width, height, &outer, &cx, &cy);
     window(s, cr, outer.x, outer.y, outer.w, outer.h, t->caption);
+    /* As a window's controls, nothing is drawn outside the client area. */
+    int client_w = outer.w - 2 * FRAME;
+    cairo_save(cr);
+    cairo_rectangle(cr, cx, cy, client_w, outer.y + outer.h - FRAME - cy);
+    cairo_clip(cr);
     for (int i = 0; i < t->count; i++) {
         const ResControl *c = &t->controls[i];
         Rect r = place(s, c);
@@ -418,10 +493,28 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                                     : c->label_number == ROS_IDI_LOCK ? s->assets->lock : NULL;
             if (icon)
                 paint(cr, icon, px, py);
+        } else if (s->page == ROS_STATUS && id == ROS_IDC_BAR) {
+            Rect bar = ros_bar(s, width, height);
+            ros_draw_bar(s, cr, bar.x, bar.y);
+        } else if (s->page == ROS_STATUS && id == ROS_IDC_STATUS_MESSAGE) {
+            text_at(s, cr, s->status, px, py + status_shift(s, t), style);
         } else if (is_kind(c, "static")) {
             gboolean message = id == ROS_IDC_LOCKED_MESSAGE || id == ROS_IDC_UNLOCK_MESSAGE;
             char *described = id == ROS_IDC_DESCRIPTION ? ros_string(s->assets, s->actions[s->action][1]) : NULL;
             style.width = pw, style.wrap = id == ROS_IDC_DESCRIPTION || message;
+            if (message) {
+                /* The Japanese templates' field is wider than its dialog, or reaches below
+                 * the next controls' top: the lines break inside the dialog, a dialog's
+                 * 7-unit margin from its edge, and names too long for the field end with
+                 * "..." above the control below. */
+                style.width = MIN(pw, client_w - r.x - muldiv(7, s->base_x, 4));
+                style.height = ph;
+                for (int k = 0; k < t->count; k++) {
+                    Rect below = place(s, &t->controls[k]);
+                    if (below.y > r.y && below.x < r.x + style.width && below.x + below.w > r.x)
+                        style.height = MIN(style.height, below.y - r.y);
+                }
+            }
             text_at(s, cr, described ? described : message ? s->lock_message : c->label, px, py, style);
             g_free(described);
         } else if (is_kind(c, "edit")) {
@@ -430,10 +523,21 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             gboolean user = id == ROS_IDC_USERNAME || id == ROS_IDC_UNLOCK_USERNAME;
             char *stars = g_strnfill((gsize)g_utf8_strlen(s->password->str, -1), '*');
             const char *value = user ? s->user->str : stars;
-            /* A single-line edit's text starts below its 2-pixel border and 1-pixel margin. */
-            int end = *value ? text_at(s, cr, value, px + 4, py + 3, style) : 0;
+            /* A single-line edit's text starts below its 2-pixel border and 1-pixel margin,
+             * and scrolls so that the caret at its end shows (ES_AUTOHSCROLL). */
+            PangoLayout *probe = layout_of(s, cr, value, FALSE);
+            PangoRectangle extent;
+            pango_layout_get_pixel_extents(probe, NULL, &extent);
+            g_object_unref(probe);
+            int end = *value ? extent.width : 0, scroll = MAX(0, end - (pw - 8));
+            cairo_save(cr);
+            cairo_rectangle(cr, px + 2, py + 2, pw - 4, ph - 4);
+            cairo_clip(cr);
+            if (*value)
+                text_at(s, cr, value, px + 4 - scroll, py + 3, style);
             if (s->focus == id && s->caret && !s->message)
-                classic_fill(cr, CLASSIC_TEXT, px + 4 + end, py + 3, 1, s->base_y);
+                classic_fill(cr, CLASSIC_TEXT, px + 4 - scroll + end, py + 3, 1, s->base_y);
+            cairo_restore(cr);
             g_free(stars);
         } else if (is_kind(c, "combobox")) {
             ph = s->base_y + 8;   /* the selection field's height */
@@ -450,6 +554,9 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             char *value = id == ROS_IDC_DOMAIN ? g_strdup(s->domain) : ros_string(s->assets, s->actions[s->action][0]);
             int field_w = pw - arrow - 6;
             style.height = ph;
+            cairo_save(cr);   /* a long computer's name stops at the arrow */
+            cairo_rectangle(cr, px + 2, py + 2, field_w + 2, ph - 4);
+            cairo_clip(cr);
             if (s->focus == id && !s->message) {
                 classic_fill(cr, CLASSIC_SELECTION, px + 3, py + 3, field_w, ph - 6);
                 style.color = CLASSIC_HIGHLIGHT;
@@ -457,6 +564,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                 classic_focus_rect(cr, px + 3, py + 3, field_w, ph - 6);
             } else
                 text_at(s, cr, value, px + 4, py, style);
+            cairo_restore(cr);
             g_free(value);
         } else if (is_kind(c, "button")) {
             gboolean is_default = c->style & 1;   /* BS_DEFPUSHBUTTON */
@@ -475,6 +583,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                 classic_focus_rect(cr, px + 4, py + 4, pw - 8, ph - 8);
         }
     }
+    cairo_restore(cr);
 }
 
 /* A message box (MB_ICONERROR style without the icon) over the logon dialog. */

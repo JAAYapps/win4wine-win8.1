@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/pyint"
+	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
+	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -22,6 +26,40 @@ Restart the session afterwards.`
 func isFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// blissPath is the bitmap of Bliss that luna.theme names, in the XP's language
+// (`w4w stage` makes it). Not the user's Wallpaper1.bmp unless there is no
+// other: XP writes there what it makes of any JPEG chosen as wallpaper.
+func blissPath(prefix string) string {
+	names := []string{"Bliss.bmp"}
+	if o, err := pyjson.LoadObject(pypath.Join(prefix, "xp-shell.json")); err == nil {
+		if v, ok := o.Get("assets"); ok {
+			if assets, ok := v.(string); ok {
+				names = []string{stage.ThemeWallpaper(assets), "Bliss.bmp"}
+			}
+		}
+	}
+	for _, name := range names {
+		if isFile(pypath.Join(prefix, "drive_c/windows/Web/Wallpaper", name)) && (ascii(name) || utf8Locale()) {
+			return `C:\windows\Web\Wallpaper\` + name
+		}
+	}
+	return `C:\users\` + winerun.LoginName() + `\AppData\Local\Microsoft\Wallpaper1.bmp`
+}
+
+func ascii(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r > 0x7e })
+}
+
+// utf8Locale is whether Wine takes a program's arguments as UTF-8.
+func utf8Locale() bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if value := strings.ToLower(os.Getenv(name)); value != "" {
+			return strings.Contains(value, "utf-8") || strings.Contains(value, "utf8")
+		}
+	}
+	return false
 }
 
 // Main runs `w4w display [--theme ...] [--menu ...] [--dpi N] [--font-rendering ...] [--font-smoothing ...]`.
@@ -101,6 +139,16 @@ func Main(args []string) int {
 	reg := func(key, name, value, kind string) {
 		run(env, wine, "reg", "add", key, "/v", name, "/t", kind, "/d", value, "/f")
 	}
+	// The first Wine program in a prefix of another Wine build has Wine
+	// update it (setup.sh changes the settings before the stage): once.
+	if shellprefix.WineOutdated(prefix, wine) {
+		if err := shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			run(env, append([]string{wine}, args...)...)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+	}
 	if rendering != "" {
 		value := "Y"
 		if rendering == "xp" {
@@ -132,7 +180,7 @@ func Main(args []string) int {
 	if smoothing != "" {
 		// What XP's Display Properties write (SPI_SETFONTSMOOTHING and
 		// SPI_SETFONTSMOOTHINGTYPE): ClearType with XP's RGB order. The shell's
-		// session reads them when it starts (Wine patch 0062, session/dpi.c).
+		// session reads them when it starts (Wine patch win32u-external-cleartype, session/dpi.c).
 		desktop := `HKCU\Control Panel\Desktop`
 		reg(desktop, "FontSmoothing", "2", "REG_SZ")
 		kind := "1"
@@ -145,11 +193,10 @@ func Main(args []string) int {
 	if theme != "" {
 		run(winerun.Env(env, "WIN4WINE_EXTERNAL_SHELL=1"), wine, themeHelper, theme)
 		// The wallpaper of XP's themes: none over the classic theme's blue-grey
-		// (Windows Classic.theme), Bliss with Windows XP's (luna.theme), here the
-		// bitmap `w4w stage` makes of it as XP does for the default user.
+		// (Windows Classic.theme), Bliss with Windows XP's (luna.theme).
 		wallpaper := ""
 		if theme != "classic" {
-			wallpaper = `C:\users\` + winerun.LoginName() + `\AppData\Local\Microsoft\Wallpaper1.bmp`
+			wallpaper = blissPath(prefix)
 		}
 		reg(`HKCU\Control Panel\Desktop`, "Wallpaper", wallpaper, "REG_SZ")
 		reg(`HKCU\Control Panel\Desktop`, "WallpaperStyle", "2", "REG_SZ")

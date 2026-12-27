@@ -138,8 +138,11 @@ func Prepare(prefix, wine string) {
 	}()
 	if !wineCurrent {
 		// After a Wine install changes, the update installs every DLL
-		// again; on a slow or busy machine it takes minutes.
-		must(runT(600*time.Second, "wineboot", "-u"))
+		// again; on a slow or busy machine it takes minutes. Once, and
+		// again at the next stage when it does not get to its end.
+		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			return runT(600*time.Second, args...)
+		}))
 	}
 	if disablesMscoree(prefix) {
 		must(run("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", "mscoree", "/f"))
@@ -311,7 +314,7 @@ func StageMedia(prefix, wine string) {
 		}
 	}
 	// XP's system icons (IDI_APPLICATION and the message box icons) are read
-	// from XP's user32.dll as data (Wine 0146), under a name that is not taken
+	// from XP's user32.dll as data (Wine patch user32-external-xp-system-icons), under a name that is not taken
 	// for the loaded user32.
 	source, target := filepath.Join(assets, "resources/user32.dll"), filepath.Join(prefix, "drive_c/xp/res/user32-xp.dll")
 	if pyshutil.IsFile(source) && !samefile.Same(source, target) {
@@ -380,6 +383,17 @@ var specialFolders = func() []specialFolder {
 		{"users/{user}/Favorites",
 			[]section{{".ShellClassInfo", []entry{e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-173"),
 				e("LocalizedResourceName", "@shell32.dll,-12693")}}}},
+		// Shared Documents, and the folders that are inside it on XP
+		{"users/Public/Documents", []section{{".ShellClassInfo", []entry{e("LocalizedResourceName", "@shell32.dll,-21785")}}}},
+		{"users/Public/Pictures", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12688"),
+			e("IconFile", `%SystemRoot%\system32\mydocs.dll`), e("IconIndex", "-101"),
+			e("LocalizedResourceName", "@shell32.dll,-28997")}}}},
+		{"users/Public/Music", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12689"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-237"),
+			e("LocalizedResourceName", "@shell32.dll,-28995")}}}},
+		{"users/Public/Videos", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12690"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-238"),
+			e("LocalizedResourceName", "@shell32.dll,-28996")}}}},
 	}
 	for _, root := range []string{"users/{user}/AppData/Roaming/", "ProgramData/"} {
 		for _, m := range [][2]string{{"Microsoft/Windows/Start Menu", "@shell32.dll,-21786"},

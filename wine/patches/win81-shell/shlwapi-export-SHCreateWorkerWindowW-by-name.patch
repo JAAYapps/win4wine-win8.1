@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Export SHCreateWorkerWindowW by name.
+
+Windows 8.1's twinui.appcore.dll imports SHCreateWorkerWindowW by name
+through ext-ms-win-shell-shlwapi-l1-1-0.dll.  Wine exported ordinal 278
+with -noname, so the delay load failed and the 8.1 explorer process
+ended right after twinui.appcore.dll was loaded.
+
+Evidence (no Microsoft code was disassembled):
+- winedump -j import of the 8.1 twinui.appcore.dll lists
+  ext-ms-win-shell-shlwapi-l1-1-0.dll with one import by name,
+  SHCreateWorkerWindowW.
+- winedump -j export of the 8.1 System32\shlwapi.dll lists ordinal 278
+  with the name SHCreateWorkerWindowW.  The A variant (ordinal 257) has
+  no name there, so it stays -noname.
+- Wine log before: "DelayLoadFailureHook failed to delay load
+  ext-ms-win-shell-shlwapi-l1-1-0.dll.SHCreateWorkerWindowW".  After this
+  patch that line is gone and the run reaches the next missing function
+  (user32 ordinal 2509).
+- The API set needs no change: Wine's loader matches an API set name up
+  to its last hyphen, so ext-ms-win-shell-shlwapi-l1-1-0 already finds
+  the l1-1-1 entry (dlls/ntdll/loader.c get_apiset_entry), and winebuild
+  rejects a separate l1-1-0 line as a duplicate hash.
+
+Not verified against Windows: nothing beyond the export table; the
+function itself is unchanged.
+---
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -275,7 +275,7 @@
+ 275 stub -noname RegisterGlobalHotkeyA
+ 276 stdcall -ordinal WhichPlatform()
+ 277 stub -noname SHDialogBox
+-278 stdcall -noname SHCreateWorkerWindowW(ptr ptr long long ptr long)
++278 stdcall SHCreateWorkerWindowW(ptr ptr long long ptr long)
+ 279 stdcall -noname SHInvokeDefaultCommand(ptr ptr ptr)
+ 280 stdcall -ordinal SHRegGetIntW(ptr wstr long) shcore.SHRegGetIntW
+ 281 stdcall -noname SHPackDispParamsV(ptr ptr long ptr)

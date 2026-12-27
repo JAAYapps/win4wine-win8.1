@@ -7,7 +7,7 @@ const Shell SHELLS[] = {
     { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "stage", NULL },
       "xp-splash", true, NULL, NULL, "session.json" },
     { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "reactos", "stage" },
-      NULL, true, "reactos", "reactos", "reactos-session.json" },
+      "ros-splash", true, "reactos", "reactos", "reactos-session.json" },
     /* Experimental: Windows 7's x64 explorer (w4w win7). */
     { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "win7", "stage" },
       "w7-splash", true, "win7", "win7", "win7-session.json" },
@@ -70,10 +70,11 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
         env = g_environ_setenv(env, "WIN4WINE_SWITCHER", shell->switcher, TRUE);
     /* Wine leaves ReactOS's own controls to it (Start button, dialogs); with
      * Windows 7's shell the XP shell's taskbar replacements are left out and
-     * the Windows 7 changes apply (patches 0121 to 0142). */
+     * the Windows 7 changes apply (wine/patches/win7-shell). */
     if (shell->name)
         env = g_environ_setenv(env, "WIN4WINE_SHELL", shell->name, TRUE);
-    /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0292). */
+    /* Windows' settings dialogs change the Linux system through this helper (Wine patch
+     * dlls-date-time-to-linux). */
     env = g_environ_setenv(env, "WIN4WINE_SETTINGS", settings, TRUE);
     /* The prefix decides its architecture; the recovery prefix takes Wine's default. */
     env = g_environ_unsetenv(env, "WINEARCH");

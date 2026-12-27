@@ -1,0 +1,106 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: Hand out a free-threaded class object registered by another apartment
+
+Purpose: Windows 8.1's Immersive Shell service registers its class
+{c2f03a33-21f5-47fa-b4bb-156362a2f239} inside explorer and asks for it again
+from another thread of the same process. Under Wine the second thread got a
+proxy, the next QueryInterface failed, and the service revoked the class
+about 40 ms after registering it (first seen as 8.1 explorer's taskbar
+thread getting REGDB_E_CLASSNOTREG for that class 16 times).
+What explorer passes into Wine (+ole,+relay, Wine's own functions only):
+- windows.immersiveshell.serviceprovider.dll: a thread calls
+  CoInitializeEx(NULL, 0) (MTA), creates two free-threaded marshalers, then
+  CoRegisterClassObject({c2f03a33}, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE).
+- Its helper thread calls CoInitializeEx(NULL, 2) (STA), then
+  CoCreateInstance({c2f03a33}, CLSCTX_LOCAL_SERVER | CLSCTX_NO_CODE_DOWNLOAD,
+  IProfferService). Wine found no registration in the caller's apartment,
+  went through rpcss ("Unmarshalling local server") and returned a proxy.
+- QueryInterface on it for {cb452c70-768b-4509-9ba7-205cae3a8750} failed with
+  E_NOINTERFACE: "No PSFactoryBuffer object is registered" for that IID.
+  On real 8.1 that IID is not under HKCR\Interface either (reg query), so
+  8.1 cannot be using a proxy there.
+- The registering thread then calls CoRevokeClassObject and the DLL ends
+  its thread with FreeLibraryAndExitThread.
+Windows behavior (our own probe on real Windows 8.1, probes/shcoci/comapt.c,
+comapt-win81.txt): an MTA thread registers a CLSCTX_LOCAL_SERVER,
+REGCLS_MULTIPLEUSE class; other threads call CoCreateInstance and
+CoGetClassObject with CLSCTX_LOCAL_SERVER.
+- Class factory and object aggregate the free-threaded marshaler, caller is
+  an STA thread: the very same object and factory pointers come back, and
+  QueryInterface for an interface with no proxy works.
+- Without the free-threaded marshaler, STA caller: a different pointer, and
+  that QueryInterface fails with E_NOINTERFACE.
+- MTA caller, with or without: the same pointers.
+Wine before (same probe, comapt-wine.txt): matched on 17 of 18 lines; the
+one difference was the free-threaded STA case, which got a proxy.
+Wine after (comapt-wine-after-0543.txt): all lines match 8.1. With 8.1
+explorer the service's create now succeeds and it goes on to its next step.
+Not verified against Windows (chosen here):
+- Only the free-threaded case is short-cut, tested by asking the class
+  object's IMarshal for its MSHCTX_INPROC unmarshal class; other custom
+  marshalers still go through rpcss as before.
+- CLSCTX_INPROC_SERVER requests for such a class are unchanged.
+---
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -161,6 +161,49 @@
+     return object;
+ }
+ 
++/* A class registered with CLSCTX_LOCAL_SERVER by another apartment of this
++ * process, whose class object marshals in-process with the free-threaded
++ * marshaler, is handed out as the object itself. */
++static IUnknown *com_get_ftm_class_object_other_apartment(REFCLSID rclsid, DWORD clscontext)
++{
++    struct registered_class *cur;
++    IUnknown *object = NULL;
++    IMarshal *marshal;
++    CLSID unmarshal_clsid;
++    BOOL ftm = FALSE;
++
++    if (!(clscontext & CLSCTX_LOCAL_SERVER)) return NULL;
++
++    EnterCriticalSection(&registered_classes_cs);
++    LIST_FOR_EACH_ENTRY(cur, &registered_classes, struct registered_class, entry)
++    {
++        if ((cur->clscontext & CLSCTX_LOCAL_SERVER) && IsEqualGUID(&cur->clsid, rclsid))
++        {
++            object = cur->object;
++            IUnknown_AddRef(object);
++            break;
++        }
++    }
++    LeaveCriticalSection(&registered_classes_cs);
++
++    if (!object) return NULL;
++
++    if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IMarshal, (void **)&marshal)))
++    {
++        ftm = SUCCEEDED(IMarshal_GetUnmarshalClass(marshal, &IID_IUnknown, object, MSHCTX_INPROC, NULL,
++                MSHLFLAGS_NORMAL, &unmarshal_clsid)) && IsEqualCLSID(&unmarshal_clsid, &CLSID_InProcFreeMarshaler);
++        IMarshal_Release(marshal);
++    }
++
++    TRACE("%s registered by another apartment, free-threaded %d\n", debugstr_guid(rclsid), ftm);
++    if (!ftm)
++    {
++        IUnknown_Release(object);
++        return NULL;
++    }
++    return object;
++}
++
+ static struct init_spy *get_spy_entry(struct tlsdata *tlsdata, unsigned int id)
+ {
+     struct init_spy *spy;
+@@ -1829,7 +1872,9 @@
+      * First, try and see if we can't match the class ID with one of the
+      * registered classes.
+      */
+-    if (!(clscontext & CLSCTX_APPCONTAINER) && (registered_obj = com_get_registered_class_object(apt, rclsid, clscontext)))
++    if (!(clscontext & CLSCTX_APPCONTAINER) &&
++            ((registered_obj = com_get_registered_class_object(apt, rclsid, clscontext)) ||
++             (registered_obj = com_get_ftm_class_object_other_apartment(rclsid, clscontext))))
+     {
+         hr = IUnknown_QueryInterface(registered_obj, riid, obj);
+         IUnknown_Release(registered_obj);

@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 41
+const ExtractVersion = 43
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -100,32 +100,34 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 
 // settings: Windows 7's own settings dialogs that work in the session:
 // Date and Time (its changes reach the Linux system through Wine patches
-// 0292 and 0301; its classes give the clock's calendar flyout) and Sound
-// (the volume icon's Playback and Recording devices; Wine patches 0307 and
-// 0176 give its device list and its tiles) and Power Options (its page in
+// dlls-date-time-to-linux and w32time-linux-ntp-service; its classes give the clock's calendar flyout) and Sound
+// (the volume icon's Playback and Recording devices; Wine patches mmdevapi-win7-sound-device-interface and
+// comctl32-listview-tile-view give its device list and its tiles) and Power Options (its page in
 // the Control Panel window, powercpl.dll, and its advanced settings,
-// powercfg.cpl; Wine patches 0352 and 0178 give the plans and the saving,
-// 0179 the advanced settings from the page) and System Properties'
+// powercfg.cpl; Wine patches powrprof-power-plans and comctl32-propsheet-lastchanceapply give the plans and the saving,
+// comctl32-propsheet-fusion-context the advanced settings from the page) and System Properties'
 // Computer Name (SystemPropertiesComputerName.exe with sysdm.cpl and
-// netid.dll: the new name goes to the Linux host name, Wine patch 0298;
-// 0354 to 0356 give what netid.dll needs) and Display's pages in the
-// Control Panel window (Display.dll: text size, screen resolution;
+// netid.dll: the new name goes to the Linux host name, Wine patch dlls-computer-name-to-linux;
+// netjoin-licensing-check, netapi32-name-validate, ntdll-win7-system-properties-comctl32 give what netid.dll needs) and
+// Display's pages in the Control Panel window (Display.dll: text size, screen resolution;
 // shgina.dll's local machine object {60664caf-...}, without which
-// Display.dll opens no window; Wine patches 0168, 0181 to 0183 and 0358
-// give the Control Panel's pictures, its page navigation, the resolution
-// change and the text size) and System (systemcpl.dll, the Computer's
+// Display.dll opens no window; Wine patches combase-32-bit-surrogate-from-64-bit, user32-align-rects,
+// user32-set-display-config, ntdll-rtl-registry-user and user32-win7-stretch-keeps-alpha give the Control Panel's
+// pictures, its page navigation, the resolution change and the text size) and System (systemcpl.dll, the Computer's
 // Properties; its edition and logo from the branding DLLs below, its links
 // to System Properties' tabs) and Display's ClearType Text Tuner
 // (cttune.exe; it sets the smoothing for the user, its elevated server for
 // all users is left out) and Mouse and Keyboard (main.cpl: their changes
-// reach the Linux input through Wine patch 0294; devmgr.dll for their
-// Hardware tabs, Wine patches 0363 and 0357, whose devices Wine patch 0366
-// makes of the Linux mice and keyboards) and Personalization
+// reach the Linux input through Wine patch dlls-mouse-keyboard-to-linux; devmgr.dll for their
+// Hardware tabs, Wine patches setupapi-bidi-localized and ntdll-win7-comctl32-builtin-programs, whose devices Wine
+// patch setupapi-input-devices makes of the Linux mice and keyboards) and Personalization
 // (themecpl.dll, Display's "Change color scheme") with its Window Color and
-// Appearance (desk.cpl over Wine's own, themeui.dll; Wine patches 0187 to
-// 0189 and 0368 to 0370 give what they need; its changes are not applied
-// yet) and User Accounts (usercpl.dll, over the Linux users through the
-// account provider, `w4w win7`, and Wine patches 0190 and 0386 to 0392;
+// Appearance (desk.cpl over Wine's own, themeui.dll; Wine patches dwmapi-composition-capable,
+// shlwapi-property-bag, uxtheme-enum-theme-properties and shell32-win7-control-rundll-fields,
+// shell32-display-html-extensions,
+// shell32-win7-open-control-panel give what they need; its changes are not applied yet) and User Accounts (usercpl.dll,
+// over the Linux users through the account provider, `w4w win7`, and Wine patches oleaut32-expand-typelib-path and
+// the seven from netapi32-win7-user-accounts to winbio-no-units in the series;
 // shpafact.dll, the elevation factory its administrator pages ask for) with
 // User Account Control Settings (UserAccountControlSettings.exe and .dll;
 // nothing in the session asks for them). The rest of the User Accounts and
@@ -133,19 +135,22 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // wpc.dll prefers the native one), Windows CardSpace (infocardcpl.cpl with
 // infocardapi.dll, icardres.dll for its name and icon; its service is not
 // there, and it says so as Windows 7 does) and Credential Manager
-// (Vault.dll; Wine patch 0393's vaultcli.dll has no vaults, as without the
-// vault service). Region and Language (intl.cpl; Wine patch 0372 gives what
+// (Vault.dll; Wine patch vaultcli-no-service's vaultcli.dll has no vaults, as without the
+// vault service). Region and Language (intl.cpl; Wine patch kernelbase-win7-intl-cpl gives what
 // it asks of kernel32) with its Text Services and Input Languages
 // (input.dll; the session's keyboard layout follows its input languages,
 // session/keyboard.c), and the Fonts folder (fontext.dll, with fms.dll that
-// lists the fonts; 0192 gives the font files as Windows does), and the
+// lists the fonts; win32u-font-file-info gives the font files as Windows does), and the
 // pictures' thumbnail provider (PhotoMetadataHandler.dll; Personalization
 // shows the themes' backgrounds with it, from Wine's surrogate as Windows 7
-// does: Wine patch 0201 passes the bitmaps on), the country theme's name
+// does: Wine patch combase-rpcss-cross-process-calls-one-surrogate passes the bitmaps on), the country theme's name
 // (mctres.dll) and the search folder that the Desktop Background page lists
 // a location's pictures with (SearchFolder.dll; without it the page stayed
 // at the solid colors), and the screen savers that its Screen Saver
-// Settings list and the session runs (session/screen.c). Placed in
+// Settings list and the session runs (session/screen.c), and Programs and
+// Features (appwiz.cpl, with osbaseln.dll that it asks for the components of
+// Windows that programs share), and the console windows' Properties and
+// Defaults (console.dll, which Wine's conhost opens: patch conhost-rundll32-windows-property-sheet). Placed in
 // system32 as devices.
 var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.dll", "sysdm.cpl", "netid.dll",
 	"SystemPropertiesComputerName.exe", "SystemPropertiesAdvanced.exe", "SystemPropertiesRemote.exe",
@@ -155,7 +160,7 @@ var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.d
 	"wpccpl.dll", "Wpc.dll", "infocardcpl.cpl", "infocardapi.dll", "icardres.dll", "Vault.dll",
 	"intl.cpl", "fontext.dll", "fms.dll", "input.dll", "PhotoMetadataHandler.dll", "mctres.dll",
 	"SearchFolder.dll", "Bubbles.scr", "Mystify.scr", "PhotoScreensaver.scr", "Ribbons.scr",
-	"scrnsave.scr", "ssText3d.scr"}
+	"scrnsave.scr", "ssText3d.scr", "appwiz.cpl", "osbaseln.dll", "console.dll"}
 
 // settingsComponents: their registrations (registry-settings.reg).
 var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windows-mmsys", "microsoft-windows-display",
@@ -181,17 +186,26 @@ var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windo
 	// The search: and search-ms: protocols and the object that runs them
 	// (explorerframe.dll), which the Start menu's "See more results" and
 	// search-ms: links run
-	"microsoft-windows-search-explorer"}
+	"microsoft-windows-search-explorer",
+	// Programs and Features and the Create Shortcut wizard
+	"microsoft-windows-appwiz"}
+
+// settingsWow64: the 32-bit ones of settings, with their registrations
+// (registry-settings-wow64.reg): Programs and Features uninstalls 32-bit
+// programs in a 32-bit dllhost.exe. Placed in syswow64.
+var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll"}
+var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
 // netshell.dll, which loads nlaapi.dll and wlanutil.dll), a connection's
 // properties (netcfgx.dll: the network components and their bindings) and
-// the TCP/IP properties (tcpipcfg.dll): Wine patches 0313 and 0315 to 0321
+// the TCP/IP properties (tcpipcfg.dll): Wine patches setupapi-win7-network-components and the
+// seven from rasdlg-win7-manual-dial to netman-win7-rename in the series
 // give the connections (the Linux interfaces, setupapi and netman), the
 // components' strings and icons and the settings, which go to
 // NetworkManager. The Network and Sharing Center (netcenter.dll, with
 // qutil.dll), the Control Panel's way to the connections ("Change adapter
-// settings"), with its network map and its networks from Wine patch 0333's
+// settings"), with its network map and its networks from Wine patch netprofm-win7-private-list-manager's
 // Network List Manager; the notification area's network icon (pnidui.dll,
 // netshell's component registers it) with its flyout (VAN.dll, View
 // Available Networks; it closes unless a media manager such as RASMM.dll is
@@ -213,7 +227,7 @@ var networkClasses = []string{"{4D36E973-E325-11CE-BFC1-08002BE10318}", "{4D36E9
 const netClass = "{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
 // deviceClasses: the mouse and keyboard classes, whose devices Wine patch
-// 0366 makes of the Linux ones with these INFs (in the prefix's
+// setupapi-input-devices makes of the Linux ones with these INFs (in the prefix's
 // inf\win4wine) and their strings' translations.
 var deviceClasses = []string{"{4D36E96F-E325-11CE-BFC1-08002BE10318}", "{4D36E96B-E325-11CE-BFC1-08002BE10318}"}
 var deviceINFs = []string{"msmouse", "keyboard", "input"}
@@ -246,10 +260,11 @@ const (
 // Shell Dlg), and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
 // Marlett: its hinted glyphs are the Windows Classic caption buttons' and
 // the Start menu's arrows (Wine's own Marlett has no hinting, and crosses
-// for those arrows).
+// for those arrows). And the raster fonts of the console's Properties: the
+// OEM font and those that it loads for the code page.
 var fonts = map[string]*regexp.Regexp{
-	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf)$`),
-	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf)$`),
+	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
+	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
 }
 
 // fontComponents: the components of those fonts: only their names in the
@@ -723,6 +738,10 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	// Only the strings of powrprof.dll, which Wine's powrprof.dll loads (the
 	// power settings' units: "10 分", not "600 秒")
 	s.want("Windows/System32/"+langDir+"/powrprof.dll.mui", "settings/"+langDir+"/powrprof.dll.mui", false)
+	for _, name := range settingsWow64 {
+		s.want("Windows/SysWOW64/"+name, "settings/wow64/"+name, true)
+		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "settings/wow64/"+langDir+"/"+name+".mui", false)
+	}
 	for _, name := range syswow64 {
 		s.want("Windows/SysWOW64/"+name, "syswow64/"+name, true)
 		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "syswow64/"+langDir+"/"+name+".mui", false)
@@ -802,10 +821,12 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		}
 	}
 	for _, item := range []struct {
-		arch     string
-		prefixes []string
-	}{{"amd64", []string{"amd64"}}, {"wow64", []string{"wow64", "x86"}}} {
-		for _, component := range components {
+		arch       string
+		prefixes   []string
+		components []string
+	}{{"amd64", []string{"amd64"}, components}, {"wow64", []string{"wow64", "x86"}, components},
+		{"settings-wow64", []string{"wow64", "x86"}, settingsWow64Components}} {
+		for _, component := range item.components {
 			done := false
 			for _, prefix := range item.prefixes {
 				found := sortByVersion(matching(manifestKeys, componentRe(prefix, component)))
@@ -1330,7 +1351,7 @@ func run(iso, output string) {
 	// registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
 	for _, reg := range []struct{ arch, name string }{{"amd64", "registry.reg"}, {"wow64", "registry-wow64.reg"},
 		{"devices", "registry-devices.reg"}, {"tray", "registry-tray.reg"},
-		{"settings", "registry-settings.reg"}, {"network", "registry-network.reg"}} {
+		{"settings", "registry-settings.reg"}, {"settings-wow64", "registry-settings-wow64.reg"}, {"network", "registry-network.reg"}} {
 		text, missing, err := manifests.Convert(manifestPaths[reg.arch], icons, nil)
 		extract.Must(err)
 		if reg.arch == "network" {

@@ -19,7 +19,6 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpcomponents"
 )
@@ -103,21 +102,24 @@ var files = concat(
 	// keyboard layouts (`w4w extras`).
 	fromKeys(keys("intl.cpl", "input.dll", "syssetup.dll", "sfcfiles.dll", "intl.inf", "hivesys.inf"), "intl"),
 	// XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-	// Wine's mpr.dll asks mprui.dll for (patch 0266), and what mprui loads that
+	// Wine's mpr.dll asks mprui.dll for (patch mpr-external-connect-dialogs), and what mprui loads that
 	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
-	// Linux system through Wine patch 0292 and session/settings.c (`w4w extras`).
+	// Linux system through Wine patch dlls-date-time-to-linux and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-	// whose devices Wine patch 0366 matches against msmouse.inf and
+	// whose devices Wine patch setupapi-input-devices matches against msmouse.inf and
 	// keyboard.inf, under input.inf's USB input device; their class icons are
 	// XP's setupapi.dll's, which the prefix keeps apart from Wine's);
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
 	// (and opens Volume Control, sndvol32.exe of the tray group); System
-	// Properties, whose Computer Name tab is netid.dll.
+	// Properties, whose Computer Name tab is netid.dll; ncpa.cpl, which opens
+	// Network Connections; and the console windows' Properties and Defaults,
+	// console.dll, which Wine's conhost opens (patch conhost-rundll32-windows-property-sheet).
 	fromKeys(keys("timedate.cpl", "main.cpl", "devmgr.dll", "mmsys.cpl", "mmdriver.inf", "sysdm.cpl", "netid.dll",
-		"msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll"), "settings"),
+		"ncpa.cpl", "msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll",
+		"console.dll"), "settings"),
 	// XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
 	// group) and what netshell.dll loads that Wine does not have: the wired
 	// and wireless authentication DLLs of SP3 (`w4w extras`).
@@ -241,6 +243,8 @@ var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", 
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
+// LAYOUT.INF is in the medium's ANSI code page, and so are the names in it
+// (a Simplified Chinese medium names its sounds in Chinese).
 func mediaFiles(paths []string) *omap.Map[string, string] {
 	renamed := omap.New[string, string]()
 	var layout string
@@ -258,7 +262,7 @@ func mediaFiles(paths []string) *omap.Map[string, string] {
 	strs := map[string]string{}
 	found := omap.New[string, string]()
 	section := ""
-	for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
+	for _, raw := range pystr.SplitLines(DecodeANSI(data, ANSICodePage(paths))) {
 		line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
 		if strings.HasPrefix(line, "[") {
 			section = pystr.Lower(pystr.StripChars(line, "[]"))
@@ -337,8 +341,9 @@ func missingGroups(output string) []string {
 		"print": {"print/printui.dll", "print/compstui.dll"},
 		"settings": {"settings/timedate.cpl", "settings/main.cpl", "settings/devmgr.dll",
 			"settings/mmsys.cpl", "settings/mmdriver.inf", "settings/sysdm.cpl", "settings/netid.dll",
+			"settings/ncpa.cpl",
 			"settings/msmouse.inf", "settings/keyboard.inf", "settings/input.inf",
-			"settings/setupapi.dll"},
+			"settings/setupapi.dll", "settings/console.dll"},
 		"connections": connections,
 		"fonts":       fonts,
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},

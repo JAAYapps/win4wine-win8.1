@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #include "dpi.h"
 #include "logoff.h"
+#include "prefix-update.h"
 #include "screen.h"
 #include "shells.h"
 #include "w4w.h"
@@ -23,6 +24,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <glob.h>
 #include <limits.h>
 #include <math.h>
@@ -73,6 +75,9 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
+    char *template; /* the shell's own prefix, when PREFIX is the one that all shells share */
+    char *config_path;
+    char *language_notice; /* why the shell will not start in this locale, for the recovery terminal */
     bool compositor, xp, win7, win2k, guarded;
     bool wine_waits; /* an update's Wine stays beside the one in use */
     char **env;
@@ -86,7 +91,7 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *daily, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
     bool tear_free;
@@ -758,8 +763,16 @@ static Proc *restart_input_method(GArray *restarts)
  * the beginning; what changed since comes in now. */
 static void start_linux_menu(void)
 {
-    if (!S.linux_menu || S.menu)
+    if (S.menu)
         return;
+    if (!S.linux_menu) { /* no applications; win4wine's settings window stays */
+        char *apps = bridge("linux-apps");
+        char **command = strv_new(apps, S.prefix, "--wine", S.wine, "--remove", NULL);
+        S.menu = spawn(command, "linux-apps");
+        g_strfreev(command);
+        g_free(apps);
+        return;
+    }
     char *watch = bridge("linux-apps-watch");
     if (!is_executable(watch)) {
         say("linux-apps-watch is not built (bridge-wm/build.sh): no Linux applications");
@@ -772,6 +785,21 @@ static void start_linux_menu(void)
     g_strfreev(command);
     g_free(apps);
     g_free(watch);
+}
+
+/* The settings tool's look for a newer win4wine, when a day has passed since
+ * the last (w4w setup-tool daily); asked again each hour of a long session. */
+static void daily_check(void)
+{
+    char *w4w = path(checkout_root(), ".local/bin/w4w", NULL);
+    if (is_executable(w4w) && (!S.daily || proc_poll(S.daily))) {
+        char **command = strv_new(w4w, "setup-tool", "daily", NULL);
+        S.daily = spawn(command, "setup-tool");
+        g_strfreev(command);
+    }
+    g_free(w4w);
+    Due again = { monotonic() + 3600, daily_check };
+    g_array_append_val(S.due, again);
 }
 
 /* Once the shell is up: it starts Wine, whose desktop process the shell must
@@ -944,7 +972,7 @@ static void play_logon_sound(void)
 }
 
 /* The session's keyboard layout from XP's, Windows 7's or Windows 2000's input
- * languages (Wine patch 0043), or the Linux system's while the prefix has none. */
+ * languages (Wine patch win32u-external-input-languages), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
     if (!S.xp && !S.win7 && !S.win2k)
@@ -979,11 +1007,16 @@ static void show_welcome(const char *mode)
     char *script = bridge(S.welcome_screen);
     char *dpi = g_strdup_printf("%d", S.dpi);
     char **command = strv_new(script, mode, "--dpi", dpi, NULL);
-    if (!strcmp(S.welcome_screen, "xp-splash")) {
-        char *assets = xp_assets();
-        strv_append(&command, "--assets");
-        strv_append(&command, assets);
-        g_free(assets);
+    /* The session's own files: the logon screen may not be installed (setup.sh without --greeter). */
+    char *assets = shell_assets();
+    strv_append(&command, "--assets");
+    strv_append(&command, assets);
+    g_free(assets);
+    if (!S.xp && !S.win7) {
+        char *lang = language();
+        strv_append(&command, "--lang");
+        strv_append(&command, lang);
+        g_free(lang);
     }
     /* Not one of S.processes: close_session keeps it until the end. */
     SpawnOptions o = { .log = log, .pipe_in = true, .new_session = true };
@@ -1242,7 +1275,7 @@ static void start_guard(void)
     char **agent = agent_command();
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
     S.guard = screen_new(&c);
     screen_start(S.guard);
     g_strfreev(saver);
@@ -1509,17 +1542,125 @@ static void stop_wine(void)
     g_free(directory);
 }
 
+/* Tell the user why the session ends before it has a desktop, in a terminal:
+ * a line in the session's language, and DETAIL. */
+static void notice(const char *detail, const char *ja, const char *en)
+{
+    const char *locale = json_str(S.config, "locale", "");
+    bool japanese = g_str_has_prefix(locale, "ja");
+    hide_welcome();
+    char **env = env_set(g_get_environ(), "TEXT", japanese ? ja : en);
+    env = env_set(env, "DETAIL", detail);
+    env = env_set(env, "KEY", japanese ? "Enter キーを押すとログイン画面に戻ります。" : "Press Enter to return to the login screen.");
+    if (*locale)
+        env = env_set(env, "LC_ALL", locale);
+    char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x12+80+80", "-title", "win4wine",
+                              "-e", "sh", "-c", "printf '\\n %b\\n\\n %s\\n\\n %s\\n' \"$TEXT\" \"$DETAIL\" \"$KEY\"; "
+                              "timeout --foreground 120 sh -c 'read -r _'", NULL);
+    run_command(command, env, NULL, false, 130);
+    g_strfreev(command);
+    g_strfreev(env);
+}
+
+/* One session at a time runs in the prefix that all shells share: it holds a
+ * lock for its life. Wine programs that are there without a session are an
+ * earlier one's, and would keep the shell's part from being changed. */
+static void claim_prefix(void)
+{
+    char *directory = path(S.prefix, ".win4wine", NULL), *file = path(directory, "session.lock", NULL);
+    g_mkdir_with_parents(directory, 0755);
+    int fd = open(file, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        double end = monotonic() + 10; /* for one that is ending */
+        int busy;
+        while ((busy = flock(fd, LOCK_EX | LOCK_NB)) && errno == EWOULDBLOCK && monotonic() < end)
+            sleep_seconds(0.2);
+        if (busy && errno == EWOULDBLOCK) {
+            notice("", "このユーザーの別のセッションが動いています。\n 先にそちらからログオフしてください。",
+                   "Another session of this user is running. Log off from it first.");
+            fatal("another session runs in %s", S.prefix);
+        }
+    }
+    g_free(file);
+    g_free(directory);
+    char *bin = g_path_get_dirname(S.wine), *server = path(bin, "wineserver", NULL);
+    char **env = env_set(g_get_environ(), "WINEPREFIX", S.prefix);
+    char **kill_command = strv_new(server, "-k", NULL), **wait_command = strv_new(server, "-w", NULL);
+    run_command(kill_command, env, NULL, false, 10);
+    run_command(wait_command, env, NULL, false, 10);
+    g_strfreev(kill_command);
+    g_strfreev(wait_command);
+    g_strfreev(env);
+    g_free(server);
+    g_free(bin);
+}
+
+/* The shell's part of the prefix that all shells share, from its template
+ * (w4w shared): the shell of the last login gives way to this one's. HOW:
+ * "use", or "prepare", which also imports the shells' earlier prefixes where
+ * scripts/setup.sh could not, under a running session. */
+static void use_template(const char *how)
+{
+    if (!S.template)
+        return;
+    if (!strcmp(how, "use"))
+        claim_prefix();
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, "shared", how, S.prefix, S.shell->key, S.template, NULL);
+    double started = monotonic();
+    char *log = path(g_get_user_runtime_dir(), "win4wine-shared.log", NULL), *text = NULL;
+    unlink(log);
+    int result = run_command(command, NULL, log, false, -1);
+    if (g_file_get_contents(log, &text, NULL, NULL))
+        say("%s", g_strstrip(text));
+    if (result) {
+        notice(text ? text : "", "シェルを切り替えられません。", "The shell cannot be changed.");
+        fatal("w4w shared failed");
+    }
+    g_free(text);
+    g_free(log);
+    say("%s is ready for %s (%.1f s)", S.prefix, S.shell->key, monotonic() - started);
+    g_strfreev(command);
+    g_free(w4w);
+}
+
+/* The programs' prefix must not be outdated when the session's first Wine
+ * program starts there (the proxy, the shell): Wine would update it by
+ * itself, with its offer to install Wine Mono (which XP's own Add or Remove
+ * Programs answers) and with its registrations over the shell's, after which
+ * the shell is a folder window and no desktop. The update is the stage's,
+ * which registers the shell again; the prefix of all shells has the record
+ * with the template's part (w4w shared). Where they leave it outdated all
+ * the same, w4w wine-hold has Wine leave the prefix alone: the session runs
+ * as before the update, and the next login's stage or w4w shared brings it. */
+static void hold_update(void)
+{
+    if (prefix_update(S.wine, S.prefix) != PREFIX_OUTDATED)
+        return;
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, "wine-hold", S.prefix, "--wine", S.wine, NULL);
+    int result = run_command(command, NULL, NULL, false, 60);
+    if (result)
+        say("%s is not up to date with this Wine, and w4w wine-hold failed (%d): Wine updates it by itself", S.prefix,
+            result);
+    else
+        say("%s is not up to date with this Wine: its update waits for the next login", S.prefix);
+    g_strfreev(command);
+    g_free(w4w);
+}
+
 /* XP Explorer's additions that an update during a session could not make
  * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
  * failure must not slow down every login. */
 static void add_additions(void)
 {
-    char *pending = path(S.prefix, ".additions-pending", NULL);
+    char *prefix = S.template ? S.template : S.prefix;
+    char *pending = path(prefix, ".additions-pending", NULL);
     if (S.xp && !S.wine_waits && is_file(pending)) {
         char *script = path(S.root, "scripts/xp-additions.sh", NULL);
         char *log = path(S.state, "additions.log", NULL);
         /* Its whole process group, if it hangs: the login must go on. */
-        char **command = strv_new("timeout", "-k", "10", "1200", script, S.prefix, S.wine, NULL);
+        char **command = strv_new("timeout", "-k", "10", "1200", script, prefix, S.wine, NULL);
         double started = monotonic();
         int result = run_command(command, NULL, log, false, -1);
         if (result)
@@ -1636,6 +1777,44 @@ static void end_programs(void)
     g_array_free(members, TRUE);
 }
 
+/* An update of win4wine, or a shell being added, by the settings tool (w4w
+ * setup-tool job): the log off waits, as Windows does for its updates. The
+ * log-off screen says so, or a terminal window without one. */
+static void wait_for_update(void)
+{
+    char *lock = path(checkout_root(), ".local/setup-tool/job.lock", NULL);
+    int fd = open(lock, O_RDWR | O_CLOEXEC);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
+        say("the log off waits for the update");
+        Proc *window = NULL;
+        if (S.welcome && !proc_poll(S.welcome))
+            tell_welcome("updating");
+        else {
+            const char *locale = json_str(S.config, "locale", "");
+            char **env = env_set(g_get_environ(), "TEXT",
+                                 g_str_has_prefix(locale, "ja")
+                                     ? "win4wine を更新しています。\n 終わるとログオフします。電源を切らないでください。"
+                                     : "win4wine is being updated. The log off goes on when it is finished.\n Please do not turn the computer off.");
+            if (*locale)
+                env = env_set(env, "LC_ALL", locale);
+            char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x8+80+80", "-title",
+                                      "win4wine", "-e", "sh", "-c", "printf '\\n %b\\n' \"$TEXT\"; exec sleep infinity", NULL);
+            window = spawn_env(command, "update-wait", env);
+            g_strfreev(command);
+            g_strfreev(env);
+        }
+        /* The window may be closed; the wait goes on. */
+        while (flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+            sleep_seconds(0.5);
+        if (window)
+            halt1(window);
+        tell_welcome("logoff");
+    }
+    if (fd >= 0)
+        close(fd);
+    g_free(lock);
+}
+
 /* The session ----------------------------------------------------------------------- */
 
 static bool end_requested(Proc *shell)
@@ -1652,6 +1831,7 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
+    wait_for_update();
     /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
      * play them; Windows 2000 plays it at a log off too. */
     Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
@@ -1685,6 +1865,72 @@ static bool end_requested(Proc *shell)
     return true;
 }
 
+/* Windows 7's files have their texts in MUI files, of which the prefix holds
+ * the installation medium's language only (C:\w7\ja-JP), and Wine looks for
+ * the session's language and for en-US (patch ntdll-mui-files). Without either the shell
+ * has no menus or strings and ends at once: say so in the log, and in the
+ * recovery terminal when it comes to that. LOCALE is the session's. */
+static void check_language(const char *locale)
+{
+    if (!S.win7)
+        return;
+    /* ja_JP.UTF-8@x is ja-JP; C and POSIX are en-US */
+    char *wanted = g_strdup(locale ? locale : "");
+    wanted[strcspn(wanted, ".@")] = 0;
+    g_strdelimit(wanted, "_", '-');
+    if (!*wanted || !g_ascii_strcasecmp(wanted, "C") || !g_ascii_strcasecmp(wanted, "POSIX")) {
+        g_free(wanted);
+        wanted = g_strdup("en-US");
+    }
+    char *folder = path(S.prefix, "drive_c/w7", NULL), *held = NULL;
+    if (S.template && !g_file_test(folder, G_FILE_TEST_IS_DIR)) {
+        g_free(folder);
+        folder = path(S.template, "drive_c/w7", NULL);
+    }
+    bool found = false;
+    GDir *dir = g_dir_open(folder, 0, NULL);
+    const char *name;
+    while (dir && (name = g_dir_read_name(dir))) {
+        char *mui = path(folder, name, "w7-explorer.exe.mui", NULL);
+        if (is_file(mui)) {
+            /* A locale without a country ("ja") is its language's default one. */
+            size_t n = strlen(wanted);
+            if (!g_ascii_strcasecmp(name, "en-US") || !g_ascii_strcasecmp(name, wanted) ||
+                (!strchr(wanted, '-') && !g_ascii_strncasecmp(name, wanted, n) && name[n] == '-'))
+                found = true;
+            else if (!held)
+                held = g_strdup(name);
+        }
+        g_free(mui);
+    }
+    if (dir)
+        g_dir_close(dir);
+    if (!found && held) {
+        char *works = g_strdup(held);
+        g_strdelimit(works, "-", '_');
+        say("The session's locale is %s, but the prefix holds Windows 7's texts in %s only (the installation "
+            "medium's language): the shell is not expected to start. Set \"locale\" in %s to %s.UTF-8",
+            locale && *locale ? locale : "unset", held, S.config_path, works);
+        bool japanese = g_str_has_prefix(json_str(S.config, "locale", ""), "ja");
+        S.language_notice = g_strdup_printf(
+            japanese ? "Windows 7 のシェルを起動できませんでした。\n\n"
+                       " セッションのロケールは %s ですが、この prefix にある Windows 7 の表示言語は\n"
+                       " %s だけです（インストール メディアの言語）。\n\n"
+                       " %s の\n"
+                       " \"locale\" を %s.UTF-8 にして、ログインし直してください。"
+                     : "The Windows 7 shell could not be started.\n\n"
+                       " The session's locale is %s, but this prefix holds Windows 7's display\n"
+                       " language %s only (the installation medium's language).\n\n"
+                       " Set \"locale\" in %s\n"
+                       " to %s.UTF-8 and log in again.",
+            locale && *locale ? locale : "-", held, S.config_path, works);
+        g_free(works);
+    }
+    g_free(held);
+    g_free(folder);
+    g_free(wanted);
+}
+
 static void fallback(void)
 {
     hide_welcome();
@@ -1706,8 +1952,18 @@ static void fallback(void)
     char *home = windows_path(g_get_home_dir());
     char **explorer = strv_new(S.wine, "explorer", home, NULL);
     char **xterm = strv_new("xterm", "-title", "win4wine shell recovery", NULL);
+    if (S.language_notice) {
+        /* The reason first, then the shell as without one. */
+        const char *more[] = { "-u8", "-fa", "Monospace", "-fs", "10", "-e", "sh", "-c",
+                               "printf '\\n %s\\n\\n' \"$WIN4WINE_NOTICE\"; unset WIN4WINE_NOTICE; "
+                               "exec \"${SHELL:-/bin/sh}\"", NULL };
+        for (int i = 0; more[i]; i++)
+            strv_append(&xterm, more[i]);
+    }
     Proc *browser = spawn_env(explorer, "fallback", env);
-    Proc *terminal = spawn_env(xterm, "recovery-terminal", env);
+    char **terminal_env = S.language_notice ? env_set(g_strdupv(env), "WIN4WINE_NOTICE", S.language_notice) : NULL;
+    Proc *terminal = spawn_env(xterm, "recovery-terminal", terminal_env ? terminal_env : env);
+    g_strfreev(terminal_env);
     g_strfreev(explorer);
     g_strfreev(xterm);
     g_free(home);
@@ -1763,6 +2019,16 @@ static void run(void)
     } else
         say("No tray bridge at %s: run bridge-wm/build.sh (scripts/setup.sh does)", tray_bridge);
     g_free(tray_bridge);
+    /* Linux applications' notifications (libnotify) show as the shell's own
+     * balloons, through the proxy. */
+    char *notify_bridge = bridge("notify");
+    if (is_executable(notify_bridge)) {
+        char **command = strv_new(notify_bridge, "--ipc", S.ipc, NULL);
+        spawn(command, "notify");
+        g_strfreev(command);
+    } else
+        say("No notification bridge at %s: run bridge-wm/build.sh (scripts/setup.sh does)", notify_bridge);
+    g_free(notify_bridge);
     Proc *im = start_input_method();
     GArray *im_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
@@ -1779,15 +2045,26 @@ static void run(void)
     char **command = strv_new(w4w, S.shell->stage[0], NULL);
     if (S.shell->stage[1])
         strv_append(&command, S.shell->stage[1]);
-    strv_append(&command, S.prefix);
+    strv_append(&command, S.template ? S.template : S.prefix);
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
-    int staged = run_command(command, NULL, NULL, false, -1);
+    /* The locale the shell will run in, which need not be the prefix's. */
+    const char *locale = json_str(S.config, "locale", NULL);
+    if (!locale || !*locale)
+        locale = getenv("LC_ALL");
+    if (!locale || !*locale)
+        locale = getenv("LANG");
+    char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
+    int staged = run_command(command, stage_env, NULL, false, -1);
+    g_strfreev(stage_env);
     g_strfreev(command);
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
+    use_template("prepare"); /* with what the stage brought, after an update */
+    hold_update(); /* before the session's first Wine program there */
+    check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -1838,7 +2115,7 @@ static void run(void)
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places } };
+                                { 12, start_shares }, { 15, start_network_places }, { 60, daily_check } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
             if (ready && has_tray)
@@ -1989,16 +2266,24 @@ static void setup(const char *config_path)
     S.config = json_read_file(config_path, &error);
     if (!S.config || S.config->type != J_OBJECT)
         fatal("%s: %s", config_path, error ? error : "not an object");
+    S.config_path = g_strdup(config_path);
     huge_pages();
     S.root = g_strdup(checkout_root());
     take_wine();
     S.wine = resolve("wine", json_str(S.config, "wine", NULL));
+    if (json_str(S.config, "template", NULL)) {
+        S.template = resolve("template", json_str(S.config, "template", NULL));
+        /* The first login of all makes the shared prefix. */
+        if (json_str(S.config, "prefix", NULL))
+            g_mkdir_with_parents(json_str(S.config, "prefix", NULL), 0755);
+    }
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */
     const char *key = json_str(S.config, "shell", "xp");
     S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
+    use_template("use");
     char *marker_path = path(S.prefix, S.shell->marker, NULL);
     if (!is_file(marker_path))
         fatal("Expected a dedicated prefix with %s", S.shell->marker);
@@ -2038,6 +2323,15 @@ static void setup(const char *config_path)
             fatal("%s: %s", template, strerror(errno));
         S.ipc = template;
     }
+    /* The tray bridge tells its own stale host (a session that ended without
+     * taking it down) from a live one: this process is still here. */
+    {
+        char *pid = path(S.ipc, "supervisor.pid", NULL);
+        char *text = g_strdup_printf("%d\n", (int)getpid());
+        g_file_set_contents(pid, text, -1, NULL);
+        g_free(text);
+        g_free(pid);
+    }
     /* Wine's errors, with the time, but not its fixmes: every program of the
      * session inherits this and writes to the shell's or the proxy's log.
      * (+seh logged each window message call of a 32-bit process, several MB
@@ -2046,7 +2340,7 @@ static void setup(const char *config_path)
     S.env = env_set(S.env, "WINEDEBUG", json_str(S.config, "debug", "+timestamp,fixme-all"));
     S.env = environment(S.env);
     /* Under the compositor, layered windows' translucent pixels are blended by
-     * it; Wine leaves them as they are (Windows 7's Start button, patch 0124). */
+     * it; Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
@@ -2146,9 +2440,11 @@ static void setup(const char *config_path)
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
     S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
-    S.guarded = !S.compositor;
-    S.screen_saver = json_truthy(S.config, "screen_saver", true);
-    S.lock_screen = S.guarded && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
+    S.guarded = true;
+    /* On Wayland only the permission prompt: an X client neither knows when the
+     * user is idle nor can lock the screen there. */
+    S.screen_saver = !S.compositor && json_truthy(S.config, "screen_saver", true);
+    S.lock_screen = !S.compositor && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
     S.lock_on_suspend = json_truthy(S.config, "lock_on_suspend", true);
     /* A password prompt when Linux wants an administrator's (session/polkit-agent.c). */
     S.permission_prompt = json_truthy(S.config, "permission_prompt", true);

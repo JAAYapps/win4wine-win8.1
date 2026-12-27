@@ -1,0 +1,116 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: Implement ordinal 635 as SHGetShellKey with an access mask
+
+Purpose: with shlwapi-reserve-81-noname-ordinals, Windows 8.1's shell32.dll stops at "Unimplemented
+function shlwapi.dll.SHLWAPI_635" inside SHGetFolderPathW (probes/desktoppidl)
+and on explorer's desktop thread (run 66).
+Windows behavior: a logging stub in Wine showed shell32 calling it as
+(1, L"SessionInfo\1", 0, 1), (1, NULL, 0, 1) and (1, L"Advanced", 0, 1).
+Process Monitor on the 8.1 VM at that point: shell32 opens
+HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\<n>
+with "Query Value" access. probes/ord635 on the 8.1 VM calls 635 next to
+SHGetShellKey (ordinal 491) in 78 cases:
+- for all 16 flag values and 4 subkeys tried, 635 opens the same key 491
+  opens (NtQueryKey name) and returns NULL in the same cases;
+- the 4th argument is the access mask: NtQueryObject reports granted access
+  1, 2, 131097 (KEY_READ) or 983103 (KEY_ALL_ACCESS) as passed, and
+  RegSetValueExW through a key opened with 1 fails with 5; 491 grants
+  983103;
+- the 3rd argument creates the key when nonzero (1 and 2 both create);
+- flags 0 and 3 return NULL from both, with the last error unchanged
+  (Wine opened HKCU for both);
+- a missing key returns NULL with last error 2 (Wine left it unchanged).
+Change: SHGetShellKey's body becomes get_shell_key(flags, sub_key,
+create, access); 491 calls it with MAXIMUM_ALLOWED as before; 635 is
+SHGetShellKeyEx and passes its access through. Only roots 1 and 2 open
+anything, and an open or create failure sets the last error.
+Under Wine, probes/ord635 now matches 8.1 in 63 of 78 lines. Left over:
+- for flags 34, 49, 4097, 8193, 12289, 16385 and 20481, both return NULL
+  but 8.1 leaves the last error unchanged while Wine sets 2;
+- 8.1 leaves last error 1008 after a success, while Wine leaves it unchanged;
+- SessionInfo\1 exists on the VM, not in the Wine prefix.
+The name SHGetShellKeyEx is a placeholder.
+---
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -558,7 +558,7 @@
+ 626 stub -noname SHLWAPI_626
+ 630 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long) shcore.#123
+ 631 stdcall -noname SHRegSetValue(long wstr wstr long long ptr long) shcore.#121
+-635 stub -noname SHLWAPI_635
++635 stdcall -noname SHGetShellKeyEx(long wstr long long)
+ 639 stub -noname SHLWAPI_639
+ 
+ @ stdcall AssocCreate(int128 ptr ptr)
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -3653,7 +3653,7 @@
+ /***********************************************************************
+  *		SHGetShellKey (SHLWAPI.491)
+  */
+-HKEY WINAPI SHGetShellKey(DWORD flags, LPCWSTR sub_key, BOOL create)
++static HKEY get_shell_key(DWORD flags, LPCWSTR sub_key, BOOL create, REGSAM access)
+ {
+     enum _shellkey_flags {
+         SHKEY_Root_HKCU = 0x1,
+@@ -3696,13 +3696,18 @@
+     const WCHAR *key, *subkey;
+     int size_key, size_subkey, size_user;
+     HKEY hkey = NULL;
++    LSTATUS ret;
+ 
+-    TRACE("(0x%08lx, %s, %d)\n", flags, debugstr_w(sub_key), create);
++    TRACE("(0x%08lx, %s, %d, %#lx)\n", flags, debugstr_w(sub_key), create, access);
+ 
+     /* For compatibility with Vista+ */
+     if(flags == 0x1ffff)
+         flags = 0x21;
+ 
++    /* Windows 8.1 opens nothing unless the root is exactly HKCU or HKLM. */
++    if((flags&0xf) != SHKEY_Root_HKCU && (flags&0xf) != SHKEY_Root_HKLM)
++        return NULL;
++
+     switch(flags&0xff0) {
+     case SHKEY_Key_Explorer:
+         key = explorerW;
+@@ -3778,16 +3783,36 @@
+     path[(size_key+size_subkey+size_user)/sizeof(WCHAR)] = '\0';
+ 
+     if(create)
+-        RegCreateKeyExW((flags&0xf)==SHKEY_Root_HKLM?HKEY_LOCAL_MACHINE:HKEY_CURRENT_USER,
+-                path, 0, NULL, 0, MAXIMUM_ALLOWED, NULL, &hkey, NULL);
++        ret = RegCreateKeyExW((flags&0xf)==SHKEY_Root_HKLM?HKEY_LOCAL_MACHINE:HKEY_CURRENT_USER,
++                path, 0, NULL, 0, access, NULL, &hkey, NULL);
+     else
+-        RegOpenKeyExW((flags&0xf)==SHKEY_Root_HKLM?HKEY_LOCAL_MACHINE:HKEY_CURRENT_USER,
+-                path, 0, MAXIMUM_ALLOWED, &hkey);
++        ret = RegOpenKeyExW((flags&0xf)==SHKEY_Root_HKLM?HKEY_LOCAL_MACHINE:HKEY_CURRENT_USER,
++                path, 0, access, &hkey);
+ 
+     free(path);
++    if(ret)
++    {
++        SetLastError(ret);
++        return NULL;
++    }
+     return hkey;
+ }
+ 
++HKEY WINAPI SHGetShellKey(DWORD flags, LPCWSTR sub_key, BOOL create)
++{
++    return get_shell_key(flags, sub_key, create, MAXIMUM_ALLOWED);
++}
++
++/*************************************************************************
++ *		SHGetShellKeyEx (SHLWAPI.635)
++ *
++ * SHGetShellKey with the access mask of the returned key given by the caller.
++ */
++HKEY WINAPI SHGetShellKeyEx(DWORD flags, LPCWSTR sub_key, BOOL create, REGSAM access)
++{
++    return get_shell_key(flags, sub_key, create, access);
++}
++
+ /***********************************************************************
+  *		SHQueueUserWorkItem (SHLWAPI.@)
+  */

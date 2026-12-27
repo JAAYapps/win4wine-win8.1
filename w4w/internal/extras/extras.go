@@ -30,6 +30,7 @@ import (
 	"win4wine/w4w/internal/pyshutil"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpcomponents"
@@ -63,7 +64,7 @@ and Language Options, whose input languages the session's keyboard layout follow
 for programs with an Access database; XP's accessories and games (Paint,
 Calculator, WordPad, Solitaire, Pinball ...) from the INFs of XP's optional
 components, and the New menu's items (w4w xp-components). This applies them to a prefix made by w4w create, with
-w4w xp-prefix's own code, and again when they change.
+internal/xpprefix's code, and again when they change.
 
   w4w extras PREFIX --wine WINE      apply (scripts/setup.sh runs it)
   w4w extras PREFIX --check WINE     exit 1 when they need applying again
@@ -77,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "59"
+const Version = "61"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -173,8 +174,8 @@ var (
 	intlNative = []string{"intl.cpl", "input", "syssetup", "sfcfiles"}
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
-		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
-	// The INFs of the mouse and keyboard devices that Wine patch 0366 makes of the
+		"sndvol32.exe", "sysdm.cpl", "netid.dll", "ncpa.cpl", "console.dll"}
+	// The INFs of the mouse and keyboard devices that Wine patch setupapi-input-devices makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 	// XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -262,12 +263,6 @@ func concat(lists ...[]string) []string {
 	return out
 }
 
-// xpExplorer sets up `w4w xp-prefix`'s code with its
-// helpers taken from .local/bridge.
-func xpExplorer() {
-	xpprefix.Bin = bridge()
-}
-
 // win4wine's own words in the registry, which XP has not: the prefix's
 // language (xp-shell.json), English when it has none of these.
 var words = map[string]map[string]string{
@@ -314,7 +309,7 @@ func registry(language string) *xpprefix.Reg {
 	// extraction without it leaves XP Explorer with Wine's too.
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "actxprxy", "builtin")
 	// The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-	// patch 0366; extras() places it).
+	// patch setupapi-input-devices; extras() places it).
 	r.Add(`HKLM\Software\Wine\Setupapi`, "ClassIcons", `C:\xp\res\setupapi.dll`)
 	r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, "actxprxy", "native,builtin")
 	for _, t := range trayInterfaces {
@@ -357,7 +352,7 @@ func registry(language string) *xpprefix.Reg {
 	r.AddMulti(associations, "CutList", []string{"Application File", "MFC Application"})
 	// A Control Panel item opened by its file (Run's desk.cpl, a shortcut) runs
 	// where XP's Control Panel and desktop run it: C:\windows\rundll32.exe,
-	// beside XP's common controls 6 (Wine patch 0154).
+	// beside XP's common controls 6 (Wine patch ntdll-external-xp-comctl32-beside-exe).
 	r.Add(`HKCR\cplfile\shell\cplopen\command`, def, `C:\windows\rundll32.exe shell32.dll,Control_RunDLL "%1",%*`)
 	// XP's .theme files name their visual style with %ResourceDir%.
 	r.Add(`HKLM\System\CurrentControlSet\Control\Session Manager\Environment`, "ResourceDir",
@@ -387,6 +382,12 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(columns+`\InprocServer32`, def, `C:\xp\bin\linuxcols.dll`)
 	r.Add(columns+`\InprocServer32`, "ThreadingModel", "Apartment")
 	r.Add(`HKCR\Folder\shellex\ColumnHandlers\`+linuxColumns, def, "Linux columns")
+	// Folder's open verb as XP has it. Wine's lacks the topic and the quotes: a
+	// folder without a path (Control Panel, Network Connections) that another
+	// program opened came up as My Computer, with an error.
+	open := `HKCR\Folder\shell\open\ddeexec`
+	r.Add(open, def, `[ViewFolder("%l", %I, %S)]`)
+	r.Add(open+`\topic`, def, "AppProperties")
 	// Where XP lists its own extensions (checked with EnforceShellExtensionSecurity).
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxColumns, "Linux columns")
 	// XP's setup gives these keys no Details list in this prefix, and a file
@@ -419,7 +420,7 @@ func registry(language string) *xpprefix.Reg {
 	if language == "ja" {
 		// Japanese text in a font without it (Notepad's FixedSys): Windows
 		// takes the characters from MS Gothic; Wine's Uniscribe, which edit
-		// controls draw with, from SimSun, which the prefix lacks (Wine 0186
+		// controls draw with, from SimSun, which the prefix lacks (Wine patch gdi32-uniscribe-fallback-baseline
 		// puts the text on the line's baseline). The scripts' tags: hani, kana.
 		for _, tag := range []string{"696e6168", "616e616b"} {
 			r.Add(`HKCU\Software\Wine\Uniscribe\Fallback`, tag, "MS Gothic")
@@ -470,6 +471,9 @@ func connectionsRegistry() *xpprefix.Reg {
 		r.Add(key, "ThreadingModel", "Both")
 		r.Add(key, "LocalServerInProcess", "")
 	}
+	// ncpa.cpl opens the folder by its name; Control Panel, which has the folder
+	// itself, does not list the applet, as in XP.
+	r.Add(`HKCU\Control Panel\don't load`, "ncpa.cpl", "No")
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\ShellServiceObjectDelayLoad`, "Network.ConnectionTray",
 		connectionTray)
 	// The New Connection Wizard makes Remote Access (dial-up, VPN, PPPoE)
@@ -610,13 +614,13 @@ func sharingRegistry() *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Lsa`, "ForceGuest", "1", "REG_DWORD")
 	r.Add(`HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity`, "SrvsvcDefaultShareInfo",
 		hex.EncodeToString(readOnlyShare), "REG_BINARY")
-	// Wine's netapi32 passes the shares to ours (patch 0269).
+	// Wine's netapi32 passes the shares to ours (patch netapi32-local-shares).
 	r.Add(`HKLM\Software\win4wine`, "ShareProvider", `C:\xp\bin\linuxshare.dll`)
 	return r
 }
 
 // accountsRegistry: Wine's netapi32 passes XP's User Accounts over the Linux
-// users to ours (patch 0272): linuxaccounts.dll, which the account helper
+// users to ours (patch netapi32-local-accounts): linuxaccounts.dll, which the account helper
 // of session/account.c serves.
 func accountsRegistry() *xpprefix.Reg {
 	r := xpprefix.NewReg()
@@ -1035,7 +1039,6 @@ func installComponents(assets, prefix, wine string) {
 	// Media Player's unregmp2.exe adds Play and Open in code. The same verbs as
 	// xp-explorer's install_wmp gives the other media types.
 	player := `"%ProgramFiles%\Windows Media Player\wmplayer.exe"`
-	xpExplorer()
 	verbs := xpprefix.NewReg()
 	verbs.Add(`HKCR\SoundRec\shell`, def, "play")
 	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
@@ -1381,7 +1384,7 @@ func copyFiles(assets, prefix string) {
 		must(pyshutil.CopyTree(filepath.Join(assets, "data"), filepath.Join(xp, "data"), true))
 	}
 	// Ours, so that XP Explorer's stage() keeps the common controls 6 assembly
-	// in winsxs and puts XP's comctl32 beside rundll32 (Wine patch 0154).
+	// in winsxs and puts XP's comctl32 beside rundll32 (Wine patch ntdll-external-xp-comctl32-beside-exe).
 	must(xputil.WriteText(filepath.Join(prefix, ".patched-wine"), "1\n"))
 }
 
@@ -1457,7 +1460,6 @@ func themes(assets, prefix, wine string) {
 // Options over Wine's intl.cpl, the network dialogs, XP's settings dialogs
 // and the SP2 strings.
 func Stage(prefix string) {
-	xpExplorer()
 	xpprefix.Stage(prefix)
 	// The helpers as bridge-wm/build.sh last built them.
 	system := filepath.Join(prefix, "drive_c/windows/syswow64")
@@ -1523,7 +1525,6 @@ func State(prefix string) string {
 // wanted: IE6 and Windows Media Player register again after each Wine
 // build: wineboot registers Wine's own mshtml and wmp over them.
 func wanted(wine string) string {
-	xpExplorer()
 	return Version + " " + xpprefix.WineBuild(wine)
 }
 
@@ -1562,9 +1563,13 @@ func apply(prefix, wine string) error {
 	if missing != nil {
 		return exit.Fail("Missing %s: run bridge-wm/build.sh first", strings.Join(missing, ", "))
 	}
-	xpExplorer()
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
 	language := configLanguage(config)
+	// A prefix of another Wine build: the first regedit below would have Wine
+	// start the update by itself, and InstallIE's update, which has to come
+	// after XP's registrations, would do all of it again. That one is the
+	// only one: until then Wine leaves the prefix as it is.
+	must(shellprefix.HoldWineUpdate(prefix, wine))
 	fmt.Println("* XP Explorer additions: files")
 	stop(wine, prefix)
 	copyFiles(assets, prefix)
@@ -1608,14 +1613,14 @@ func apply(prefix, wine string) error {
 	// SHGetSetSettings writes the task pane setting where XP's shell32 reads it.
 	xputil.Run(e, false, 0, wine, `C:\xp\bin\startmenu.exe`, "webview")
 	fmt.Println("* XP's sounds, Explorer settings, image previews and Network Connections")
-	xpprefix.XPDefaults(assets, prefix, wine, false)
+	xpprefix.XPDefaults(assets, prefix, wine)
 	stop(wine, prefix)
 	fmt.Println("* XP's Windows XP and Windows Classic themes")
 	themes(assets, prefix, wine)
 	stop(wine, prefix)
 	fmt.Println("* Internet Explorer 6 and Windows Media Player 9")
 	xpprefix.InstallIE(assets, prefix, wine)
-	// Its wineboot registers XP's shell32 again, whose My Computer icon is
+	// A Wine update registers XP's shell32 again, whose My Computer icon is
 	// %SystemRoot%\Explorer.exe,0: Wine's explorer.exe, a blank page. Ours is
 	// XP's explorer under its own name (`w4w/internal/registry`).
 	regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
