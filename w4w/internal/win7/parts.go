@@ -618,6 +618,25 @@ func edition(assets string) any {
 	return v
 }
 
+// accessoryLicenses: the license values without which Sticky Notes and
+// Snipping Tool end at once.
+var accessoryLicenses = []string{"StickyNotesLicensing-Enabled", "SnippingToolLicensing-Enabled"}
+
+func licenses(p *prefix, assets string) {
+	if !shellprefix.IsFile(pypath.Join(assets, "apps/accessories.json")) {
+		return
+	}
+	values := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"), `Software\\Wine\\LicenseInformation`)
+	for _, name := range accessoryLicenses {
+		if _, ok := values[name]; !ok {
+			func() {
+				defer p.stop()
+				p.regDword(`HKLM\Software\Wine\LicenseInformation`, name, 1)
+			}()
+		}
+	}
+}
+
 func settingsDialogs(p *prefix, assets string) {
 	systemFiles(p, assets, "settings", "the settings dialogs")
 	systemFilesWow64(p, assets, "settings", "the settings dialogs' 32-bit parts")
@@ -930,6 +949,9 @@ func wow64Files(p *prefix, assets, ui string) {
 
 func controlsStrings(p *prefix, assets string) {
 	ui := uiLanguage(assets)
+	if manifest := pypath.Join(assets, "sxs/WindowsShell.Manifest"); shellprefix.IsFile(manifest) {
+		p.place(manifest, filepath.Join(p.Path, "drive_c/windows/WindowsShell.Manifest"))
+	}
 	for _, sf := range [][2]string{{pypath.Join(assets, "sxs", ui, "comctl32.dll.mui"), "drive_c/w7"},
 		{pypath.Join(assets, "sxs/wow64", ui, "comctl32.dll.mui"), "drive_c/w7/wow64"}} {
 		if shellprefix.IsFile(sf[0]) && shellprefix.IsFile(filepath.Join(p.Path, sf[1], "comctl32.dll")) {
@@ -1121,7 +1143,8 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 	ui := uiLanguage(assets)
 	missing := false
 	for _, fs := range [][2]string{{"native", "system32"}, {"wow64", "syswow64"}} {
-		for _, name := range shellOnly {
+		// winbrand: earlier versions had it for the shell only.
+		for _, name := range append(append([]string{}, shellOnly...), "winbrand") {
 			target := filepath.Join(p.Path, "drive_c/w7", fs[0], name+".dll")
 			if !shellprefix.Exists(target) && shellprefix.IsFile(pypath.Join(assets, fs[1], name+".dll")) {
 				p.copy(pypath.Join(assets, fs[1], name+".dll"), pypath.Join(assets, fs[1], ui, name+".dll.mui"), target)
@@ -1251,7 +1274,7 @@ func mergeNames(old, new string) {
 }
 
 // Those that Wine has too: Windows 7's, where they are.
-var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
+var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}, "console": {"mmcndmgr"}}
 
 // appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
 // subkey, name, value). Command Prompt's banner and ver show the Windows

@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "61"
+const Version = "64"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -122,8 +122,10 @@ const (
 	linuxTerminal = "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 	comProxy      = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 	// The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
-	isoClass   = "win4wine.isoimage"
-	layoutsKey = `System\CurrentControlSet\Control\Keyboard Layouts`
+	isoClass = "win4wine.isoimage"
+	// The class of .desktop files, which linux-launch.exe --desktop starts.
+	desktopClass = "win4wine.desktopentry"
+	layoutsKey   = `System\CurrentControlSet\Control\Keyboard Layouts`
 	// XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
 	// icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
 	// classes for sharing and for a shared folder that is moved or deleted.
@@ -267,7 +269,7 @@ func concat(lists ...[]string) []string {
 // language (xp-shell.json), English when it has none of these.
 var words = map[string]map[string]string{
 	"ja": {"Open in Linux Terminal": "Linux の端末で開く", "Disc Image File": "ディスク イメージ ファイル",
-		"&Mount": "マウント(&M)"},
+		"&Mount": "マウント(&M)", "Linux Application": "Linux アプリケーション"},
 }
 
 const def = xpprefix.Default
@@ -412,6 +414,11 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(iso+`\shell`, def, "mount")
 	r.Add(iso+`\shell\mount`, def, word("&Mount"))
 	r.Add(iso+`\shell\mount\command`, def, `"C:\xp\bin\linux-launch.exe" --mount-iso "%1"`)
+	// linux-apps puts this launcher there, with desktop-entry beside it.
+	desktop := `HKCR\` + desktopClass
+	r.Add(desktop, def, word("Linux Application"))
+	r.Add(desktop+`\DefaultIcon`, def, "shell32.dll,2")
+	r.Add(desktop+`\shell\open\command`, def, `"C:\xp\linux-apps\linux-launch.exe" --desktop "%1"`)
 	// Network drives: Wine's mpr.dll loads the providers of this list.
 	service := `HKLM\System\CurrentControlSet\Services\` + networkProvider
 	r.Add(service+`\NetworkProvider`, "Name", "Microsoft Windows Network")
@@ -815,19 +822,24 @@ func installSearch(assets, prefix, wine string) {
 
 var regSZ = regexp.MustCompile(`REG_(?:EXPAND_)?SZ[ \t]+(.*)`)
 
-// isoClass makes .iso files ISO_CLASS's, unless a program has given them a
-// class of its own.
-func setISOClass(wine, prefix string) {
+// unset says whether reg.exe's text for a default value is "(value not set)": a
+// key without one. The text is in the user's language, in parentheses in all.
+func unset(value string) bool {
+	return strings.HasPrefix(value, "(") && strings.HasSuffix(value, ")")
+}
+
+// setClass makes files with EXTENSION those of CLASS, unless a program has
+// given them a class of its own.
+func setClass(wine, prefix, extension, class string) {
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
-	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\.iso`, "/ve")
+	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\`+extension, "/ve")
 	var value []string
 	if status == 0 {
 		value = regSZ.FindStringSubmatch(out)
 	}
-	// "(value not set)": a key without a default value.
-	if value == nil || contains([]string{"", "(value not set)", isoClass}, pystr.Strip(value[1])) {
+	if value == nil || contains([]string{"", class}, pystr.Strip(value[1])) || unset(pystr.Strip(value[1])) {
 		regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
-			"[HKEY_CLASSES_ROOT\\.iso]\r\n@=\""+isoClass+"\"\r\n")
+			"[HKEY_CLASSES_ROOT\\"+extension+"]\r\n@=\""+class+"\"\r\n")
 	}
 }
 
@@ -841,7 +853,7 @@ func lowerName(name string) string {
 // fileTypesText is file_types(hivecls, shell32, present): the .reg text
 // that gives FILE_TYPES what XP's setup registers for them (HIVECLS, its
 // INF's text): the extension's class, the class's name, AlwaysShowExt and
-// icon; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
+// icon, and what runs a batch file; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
 // REGINST's text). Only values missing from PRESENT (an export of HKCR)
 // are added, and an extension that has another class keeps it.
 func fileTypesText(hivecls, shell32, presentText string) string {
@@ -894,6 +906,15 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		for _, kv := range [][2]string{{name, xpreg.NoneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, xpreg.NoneName}} {
 			if line, _ := xpreg.Lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
 				add(kv[0], kv[1], line)
+			}
+		}
+		// What runs or edits a batch file; Wine has no commands for its class.
+		if name == "batfile" || name == "cmdfile" {
+			for _, verb := range []string{"open", "edit"} {
+				key := name + `\shell\` + verb + `\command`
+				if line, _ := xpreg.Lookup(xp, root+key, xpreg.NoneName); line != "" {
+					add(key, xpreg.NoneName, line)
+				}
 			}
 		}
 		if icon, ok := fileTypeIcons[name]; ok {
@@ -1044,9 +1065,16 @@ func installComponents(assets, prefix, wine string) {
 	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
 		verbs.Add(`HKCR\SoundRec\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
 	}
-	// The same for MIDI Sequence (MIDFile, .mid and .rmi), but with Media Player
-	// 5.1's command (HIVECLS.INF's for MPlayer): Windows Media Player 9 does
-	// not start here (BUGS.md), and Media Player 5.1 plays MIDI through the
+	// The same for Video Clip (AVIFile, .avi), with the icon that .avi files have
+	// from their kind (video).
+	verbs.Add(`HKCR\AVIFile\DefaultIcon`, def, `%ProgramFiles%\Windows Media Player\wmplayer.exe,-120`, "REG_EXPAND_SZ")
+	verbs.Add(`HKCR\AVIFile\shell`, def, "play")
+	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
+		verbs.Add(`HKCR\AVIFile\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
+	}
+	// MIDI Sequence (MIDFile, .mid and .rmi) with Media Player 5.1's command
+	// (HIVECLS.INF's for MPlayer): Windows Media Player 9 cannot play MIDI here
+	// (quartz has no parser for it); Media Player 5.1 plays it through the
 	// synth (swsynth.dll) and closes at the end.
 	verbs.Add(`HKCR\MIDFile\shell`, def, "play")
 	verbs.Add(`HKCR\MIDFile\shell\play`, def, "&Play")
@@ -1594,7 +1622,15 @@ func apply(prefix, wine string) error {
 	} else {
 		fmt.Println("* Left out: XP's database components (Jet, ADO), which were not extracted")
 	}
-	setISOClass(wine, prefix)
+	setClass(wine, prefix, ".iso", isoClass)
+	setClass(wine, prefix, ".desktop", desktopClass)
+	// HIVECLS.INF's classes. Without one, the kind (audio) sends MIDI files to
+	// Windows Media Player, which cannot play them here. Media Player 5.1 asks
+	// to repair its settings at each start while .avi is not AVIFile.
+	for _, extension := range []string{".mid", ".midi", ".rmi"} {
+		setClass(wine, prefix, extension, "MIDFile")
+	}
+	setClass(wine, prefix, ".avi", "AVIFile")
 	screenSaverMapping(wine, prefix)
 	timeZones(assets, prefix, wine, language)
 	powerSchemes(assets, prefix, wine)

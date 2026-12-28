@@ -25,7 +25,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方のコード（`w4w/internal/xpprefix`）で入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
-| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
+| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。利用者が `windows\Resources\Themes` に足したビジュアル スタイルは、足したシェルのものです（別のシェルの一覧にも出るため）。シェルを替えるときに `.win4wine/stash/<シェル>` へ移し、戻ると戻します。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。足したビジュアル スタイルと壁紙（`windows\Resources`、`windows\Web`）も取り込みます。これらを除いていた版で取り込みの済んだ prefix からは、それだけを後から取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
 | `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 | `w4w wine-hold` | セッションが使う prefix の `.update-timestamp` が今の Wine の `wine.inf` の時刻でないとき、`disable:w4w-update` にして、Wine が自分で prefix を更新しないようにします。Wine がセッションの中で更新すると、Wine Mono の導入を頼み（XP では「プログラムの追加と削除」が開きます）、シェルの登録を Wine のもので上書きします（ReactOS ではデスクトップとタスクバーが出なくなります）。更新は `stage`（更新の後でシェルを登録し直す）と `w4w shared`（ひな形の分を入れる）の仕事で、これはその後にまだ古いときの備えです。supervisor は `stage` と `shared prepare` の後、セッションの最初の Wine プログラム（proxy とシェル）の前に、古いときだけ呼びます（判定は `session/prefix-update.c`、`win4wine-wine` と共通）。次のログインの `stage` か `w4w shared` が更新します。 セッションの外から起動する `win4wine-wine` も、prefix が古いときはこれを呼びます |
 
@@ -130,7 +130,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `pids.tsv` | WM・labwc → proxy | Linux の窓のプロセス。`XID(16進) TAB PID(10進)`、分からないときは 0。X サーバーが知っている番号（X-Resource の `QueryClientIds`。Flatpak などサンドボックスの中のアプリでも外から見た番号）を使い、取れないときだけ、同じホストの `_NET_WM_PID` を使います。proxy は枠の窓のプロパティ `Win4WineUnixPid` に置き、タスク マネージャーの「プロセスの表示」がそのプロセスを選びます（無ければ何も選びません。proxy.exe は選ばせません）。`windows.tsv` より先に書きます Wayland のセッションでは labwc が同じ形式で書きます（Wayland のクライアントは接続の相手の番号） |
 | `geometry.tsv` | WM → proxy | `XID x y 幅 高さ 最大化(0/1) 作業領域x 作業領域y 作業領域幅 作業領域高さ`（Linux の窓の中身の位置） |
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
-| `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`、`kill XID PID`（「プログラムの終了」の「すぐに終了」。Linux の窓のプロセスに SIGKILL を送ります。その窓のプロセスを調べ直し、PID と同じときだけ。Wine の窓、PID 1、WM 自身とその親には送りません。labwc はまだ読みません）。WM はプロセスごとに番号の順に読みます |
+| `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`、`kill XID PID`（「プログラムの終了」の「すぐに終了」。Linux の窓のプロセスに SIGKILL を送ります。その窓のプロセスを調べ直し、PID と同じときだけ。Wine の窓、PID 1、WM 自身とその親には送りません）。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
 | `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`（Shift を押していれば VK に 100 を足す）、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
@@ -188,15 +188,16 @@ LunaticOS から取り込んだ仕組みです。Wine のスレッドは、自�
 ダイアログで確かめます。ダイアログのテンプレートと文字は XP の `winsrv.dll`（`C:\xp\tray`。取り出しのグループ `tray`）のものです。
 「すぐに終了」でプログラムのプロセスを終わらせます。プログラムがまた応答すると、窓はゴーストの場所に戻り、ゴーストは消えます。
 シェルと proxy の窓は終わらせず、XP の「システムによってロックされています」のメッセージを出します（終わらせると supervisor が
-Wine を起動し直し、すべてのプログラムが終わるためです）。ReactOS と Windows 7 のシェルのセッションには `C:\xp\tray\winsrv.dll` が
-無いので、XP のダイアログの代わりに普通のメッセージを出します。
+Wine を起動し直し、すべてのプログラムが終わるためです）。ほかのシェルのセッションには `C:\xp\tray\winsrv.dll` が無いので、
+Windows 2000 と ReactOS では同じ配置のダイアログを、Windows 7 では 7 と同じ形のタスク ダイアログ（「プログラムを終了します」と
+「プログラムの応答を待ちます」）を、`hung.c` の日本語か英語の文字で出します。
 
 - **Linux の窓**: 枠は proxy の窓なので、いつも答えます。「タスクの終了」とタスクバーのボタンの「閉じる」は、枠の閉じるボタンと
   同じく窓に閉じるよう頼みます。WM は頼むときに、ping に対応している Linux の窓にも ping し、1 秒答えなければ `hung.tsv` に
   HWND 0 で載せます。載った窓と、5 秒たっても残っている窓に「プログラムの終了」を出し（載っていれば「応答していません」、
   そうでなければ応答を待っているという文面）、「すぐに終了」で WM にそのプロセスを終わらせます（`kill XID PID`。PID は枠の
   プロパティ `Win4WineUnixPid`）。プロセスが分からない窓は、シェルの窓と同じメッセージで断ります。proxy.exe は終わらせません。
-  Wayland のセッション（labwc）は ping が無いので、ダイアログは 5 秒後に「応答を待っている」の文面で出ます。`kill` は同じ条件で扱います。
+  Wayland のセッション（labwc）も、閉じるよう頼んだ Linux の窓に ping し（Wayland のクライアントは `xdg_wm_base` の ping）、同じ形で `hung.tsv` に載せます。`kill` は同じ条件で扱います。
 - **気づき方**: WM は、Wine の窓を有効にするとき（クリック、Alt+Tab、タスクバー）と閉じるように頼むときに ping します
   （`_NET_WM_PING`。Wine はスレッドのメッセージ ループから答えます）。1 秒たっても答えない窓は、答えるまで `hung.tsv` に載せます。
   WM が起きるのはその 1 秒の間だけです。proxy の応答しない窓のためのスレッドは、それから `IsHungAppWindow`（5 秒間メッセージを
@@ -209,6 +210,8 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   ボタンは同じ場所に残り（`HSHELL_WINDOWREPLACING`、続いて `HSHELL_WINDOWREPLACED`）、Alt+Tab には窓の代わりにゴーストが出ます。
 - **終わり**: ping に答えると WM が終わりにし、窓をゴーストの場所に戻します（ゴーストが最小化されていれば窓を最小化します）。
   proxy はそれからゴーストを消します。プログラムが終われば、窓と一緒にゴーストも消えます。
+- **Wayland**: labwc（`src/win4wine.c` の `check_pings`、`begin_ghost`、`end_ghost`）が同じことをします。隠す窓は、マップしたまま
+  描かずに、X の重なり順で一番下に置きます。
 - **ゴーストの無い「プログラムの終了」**: タイトル バーの無い窓（全画面のゲーム）にはゴーストを付けませんが、固まった後の Alt+F4、
   タスクバーのボタンの「閉じる」、タスク マネージャーの「タスクの終了」（`EndTask`、パッチ `user32-hung-windows`）でダイアログを出します。
   応答しても `EndTask` から 5 秒たって閉じないプログラムには、XP の「応答を待っています」のダイアログを出します。
@@ -361,6 +364,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   v0.20 までは `greeter-session` がシェルごとの名前（`xp-greeter` など）でした。その頃に起動したままの LightDM のために、
   インストール済みのシェルごとの desktop ファイルにも同じ中身を書きます。
   ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
+  依頼の `display=x11|wayland` は画面の方式です。無ければ、今のセッションと同じ方式にします（そのシェルに Wayland のセッションがあるとき）。
+  窓は、`status` の答えの `current`、`display`（今の方式）、`wayland`（Wayland のセッションがあるシェル。シェルごとに 1 行）で選べるものを決めます。
   切り替え先のシェルのログイン画面が入っていない（シェルごとの desktop ファイルが無い）ときは、`login-session` だけを書いて終了コード 3 で終わり、
   `setup-tool` は答えの `notice` で、窓はメッセージで知らせます。ファイルのコピーは、パスワードなしのこの操作ではしません。
 - 更新とシェルの追加は、win4wine の LightDM の設定（`95-xp-greeter.conf`）があれば `setup.sh` に `--greeter-keep` を渡します。
@@ -526,6 +531,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### ネットワーク
 
+- .desktop ファイルの「開く」は `linux-launch.exe --desktop` が、隣の `desktop-entry`（`linux-apps --open` を呼ぶスクリプト）で起動します。
+  実行の許可が付いておらず、アプリの置き場所（XDG の `applications`）にも無いファイルは、実行する内容を見せて確かめてから起動します
+  （Web から来たファイルは何でも実行できるため）。`Type=Link` は `xdg-open` で開きます。
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
   `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
@@ -580,7 +588,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（`ntdll-query-information-by-name`）でパーミッション、所有者、グループ、
   Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
-- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」と「Linux の端末で開く」を登録します
+- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」、.desktop の「開く」、「Linux の端末で開く」を登録します
   （`C:\xp\linux-apps` の `linux-launch.exe` を使います）。Windows 7 の端末は静的な動詞で、フォルダの窓の背景だけです。
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
@@ -622,7 +630,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 |---|---|---|
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
 | ログオン・ログオフ・終了とメッセージ ボックスのサウンド | ○ | Windows 7 は ○（Windows 7 の起動音とスキーム）、ReactOS は ×（X のベル） |
-| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| .iso の「マウント」、.desktop の「開く」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います。Windows 2000 はネットワーク ドライブ、マイ ネットワーク、共有が ○） |
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |

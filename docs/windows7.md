@@ -24,13 +24,13 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | ファイル | 使い方 |
 |---|---|
 | `explorer.exe` | `C:\w7\w7-explorer.exe` として置くシェル（x64） |
-| `explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo` | Windows 7 のシェルの DLL。シェルと、セッションのプログラムのファイルのダイアログが使います（下の「どのプログラムが Windows 7 の DLL を使うか」） |
-| `sndvolsso`、`winbrand`、`shacct`、`authui`、`printui`、`compstui` | シェルだけが使う DLL（通知領域の音量、スタートメニューのエディション名・利用者の画像・終了、「デバイスとプリンター」の印刷キューとプリンターのプロパティ。Wine の printui には印刷キューの窓が無く、compstui にはプロパティのシートが使う機能が無いため） |
+| `explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo`、`winbrand` | Windows 7 のシェルの DLL。シェルと、セッションのプログラムのファイルのダイアログが使います（下の「どのプログラムが Windows 7 の DLL を使うか」） |
+| `sndvolsso`、`shacct`、`authui`、`printui`、`compstui` | シェルだけが使う DLL（通知領域の音量、スタートメニューのエディション名・利用者の画像・終了、「デバイスとプリンター」の印刷キューとプリンターのプロパティ。Wine の printui には印刷キューの窓が無く、compstui にはプロパティのシートが使う機能が無いため） |
 | `actxprxy` | Windows 7 のインターフェースの proxy。`w7actxprxy.dll` の名前で置きます（Wine の actxprxy.dll は Wine の DLL の proxy に残します）。Wine の更新は、Wine の actxprxy.dll にもあるインターフェース（IShellBrowser など）の proxy を Wine のものに登録し直すので、更新のあと Windows 7 の登録に戻します（Wine のものは項目 ID の一覧を最初の 1 バイトしか送らず、フォルダーのダブルクリックやスタートの「コンピューター」が開かなかった） |
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の `mmdevapi-win7-endpoint-icons` が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
-| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe`、`main.cpl`、`devmgr.dll`、`themecpl.dll`、`themeui.dll`、`desk.cpl`、`usercpl.dll`、`shpafact.dll`、`UserAccountControlSettings.exe`、`UserAccountControlSettings.dll`、`wpccpl.dll`、`Wpc.dll`、`infocardcpl.cpl`、`infocardapi.dll`、`icardres.dll`、`Vault.dll`、`appwiz.cpl`、`osbaseln.dll` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）と「マウス」「キーボード」（main.cpl。ハードウェアのタブは devmgr.dll）と「個人設定」（themecpl.dll）と「ウィンドウの色とデザイン」（themeui.dll と desk.cpl。desk.cpl は Wine のものの代わりに native）と「ユーザー アカウント」（usercpl.dll。shpafact.dll は管理者のページが使う昇格のファクトリ）と「ユーザー アカウント制御の設定」と同じカテゴリの「保護者による制限」（wpccpl.dll と Wpc.dll）、「Windows CardSpace」（infocardcpl.cpl と infocardapi.dll。icardres.dll は名前とアイコン）、「資格情報マネージャー」（Vault.dll）と「プログラムと機能」（appwiz.cpl と、それが import する osbaseln.dll。32 ビット版も `syswow64` に置き、登録は `registry-settings-wow64.reg` に入れます）。日付と時刻・タイム ゾーンは Wine の `dlls-date-time-to-linux` が、「インターネット時刻」は Wine の w32time（`w32time-linux-ntp-service`）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe`、`main.cpl`、`devmgr.dll`、`themecpl.dll`、`themeui.dll`、`desk.cpl`、`usercpl.dll`、`shpafact.dll`、`UserAccountControlSettings.exe`、`UserAccountControlSettings.dll`、`wpccpl.dll`、`Wpc.dll`、`infocardcpl.cpl`、`infocardapi.dll`、`icardres.dll`、`Vault.dll`、`appwiz.cpl`、`osbaseln.dll`、`runonce.exe`（32bit だけ） | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）と「マウス」「キーボード」（main.cpl。ハードウェアのタブは devmgr.dll）と「個人設定」（themecpl.dll）と「ウィンドウの色とデザイン」（themeui.dll と desk.cpl。desk.cpl は Wine のものの代わりに native）と「ユーザー アカウント」（usercpl.dll。shpafact.dll は管理者のページが使う昇格のファクトリ）と「ユーザー アカウント制御の設定」と同じカテゴリの「保護者による制限」（wpccpl.dll と Wpc.dll）、「Windows CardSpace」（infocardcpl.cpl と infocardapi.dll。icardres.dll は名前とアイコン）、「資格情報マネージャー」（Vault.dll）と「プログラムと機能」（appwiz.cpl と、それが import する osbaseln.dll。32 ビット版も `syswow64` に置き、登録は `registry-settings-wow64.reg` に入れます）、Run キーの 32bit のプログラムをログオンで起動する `runonce.exe`（explorer.exe が呼びます）。日付と時刻・タイム ゾーンは Wine の `dlls-date-time-to-linux` が、「インターネット時刻」は Wine の w32time（`w32time-linux-ntp-service`）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `ncpa.cpl`、`netshell.dll`、`nlaapi.dll`、`wlanutil.dll`、`netcfgx.dll`、`tcpipcfg.dll`、`netcenter.dll`、`qutil.dll`、`pnidui.dll`、`VAN.dll`、`RASMM.dll`、`DriverStore\ja-JP\*.inf_loc`、`setupapi.dll`（データ） | 「ネットワーク接続」（netshell.dll のフォルダー）と接続のプロパティ（netcfgx.dll。ネットワークのコンポーネントとバインド）と「インターネット プロトコル バージョン 4 (TCP/IPv4) のプロパティ」（tcpipcfg.dll）と「ネットワークと共有センター」（netcenter.dll。qutil.dll を import します）と通知領域のネットワークのアイコン（pnidui.dll）とそのフライアウト（VAN.dll。メディア マネージャーが 1 つも無いと閉じるので、ダイヤルアップと VPN の RASMM.dll も置きます）。`devices` と同じく `system32` に置き（`.local/assets-win7/network`。netcfgx.dll は Wine の fake の上に置き、native で読みます）、登録は `registry-network.reg` に入れます。`inf_loc` はコンポーネントの名前の訳（Wine の setupapi が Windows 7 と同じく `system32\DriverStore\<言語>` から読みます）で、イメージのレジストリが持つコンポーネントの INF のものだけを取ります。setupapi.dll はデバイスのクラスのアイコンだけを読み、`C:\w7\res\setupapi.dll` に置きます |
 | `Cursors\*.cur`、`*.ani`、`user32.dll` | Windows 7 のカーソル。Aero の配色を X のカーソルのテーマ `win4wine-win7` にします（I ビームと十字は user32.dll のもの）。すべての配色のファイルを prefix の `Windows\Cursors` に置き、配色の一覧（SOFTWARE のハイブの `Control Panel\Cursors`）を `registry-cursors.reg` にします |
 | `Bubbles.scr`、`Mystify.scr`、`PhotoScreensaver.scr`、`Ribbons.scr`、`scrnsave.scr`、`ssText3d.scr` | スクリーン セーバーの設定が並べ、セッションが起動するスクリーン セーバー（`settings` と同じく `system32` に置きます） |
@@ -39,11 +39,12 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | Common Controls 6（amd64 と x86） | Windows 7 の DLL だけが使う comctl32。`C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`） |
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の `user32-external-win7-system-icons`） |
 | `ja-JP\notepad.exe.mui`（データ） | テキスト ファイルの種類名（「テキスト ドキュメント」、新規作成の名前）だけを読む。`C:\w7\res\notepad.exe.mui`。メモ帳そのものは Wine のもの |
-| Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
+| Segoe UI（Segoe UI Symbol も）、Consolas、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント。Segoe UI Symbol と Consolas は電卓が「←」「1/x」のキーと表示部に使います |
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の `uxtheme-msstyles-format-4` で読みます） |
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。イメージは Windows を D: に置いて作られていて、スキームの音が `D:\Windows\Media\…` なので、インストールした Windows 7 と同じく `C:\Windows\Media\…` に直します（前の版が D: のまま入れた prefix は、次の `setup.sh` で C: に直します）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
-| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`、コマンド プロンプト `cmd.exe`（64bit と 32bit。32bit のプログラムのバッチ ファイルは syswow64 のもので動きます。prefix の Windows 10 ではなく Windows 7 のバージョンを見せ、起動時の著作権の行は Windows 7 の winbrand.dll で出します）、タスク マネージャー `taskmgr.exe`（64bit と 32bit。Ctrl+Shift+Esc で開くのは 64bit のもの。Linux のプロセスも並びます。CPU の使用率は Wine の `pcwum-processor-counters` の pcwum.dll が答えます。「サービス」と「リソース モニター」のボタンは、開く先のプログラムを入れていないので何も開きません）、拡大鏡 `Magnify.exe`（「コンピューターの簡単操作」のフォルダ。描画は Wine の magnification.dll（Wine の `dlls-win7-magnifier`）で、Windows 7 の Magnification.dll は Wine の user32 にない win32k の呼び出しで描くので使いません。Windows 7 のバージョンを見せるのでデスクトップ コンポジションがなく、Windows 7 の Basic やクラシックと同じく画面の上にドッキングします。全画面とレンズは使えません））、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`w4w extract-win7` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad、コマンド プロンプト、タスク マネージャー）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の `urlmon-unc-intranet`（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。フォルダも Windows 7 と同じく英語の名前（Accessories、Games）で作り、desktop.ini で日本語の名前を付けます（最初のログオンでスタート メニューのよく使うプログラムに入る電卓などを、Windows 7 はこの英語のパスで探します）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine `comctl32-treeview-width-after-custom-draw`、`win32u-drawcaptiontemp-pushed-dither`）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の `setupapi-win7-network-components` が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の `control-win7-system-page` が渡します |
+| `mmc.exe`、`mmcndmgr.dll`、`filemgmt.dll`、`services.msc`、`devmgr.dll`、`WindowsShell.Manifest` | 管理コンソールと、「サービス」「デバイス マネージャー」。`WindowsShell.Manifest` は `C:\windows` に置きます（Windows 7 の comctl32 が、プロパティのシートをテーマで描くのに読みます） |
+| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe` と、この 2 つが使う手書きの部品 `InkObj.dll`、`rtscom.dll`、`InkDiv.dll`、`tpcps.dll`、`InkEd.dll`、`wisptis.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`、コマンド プロンプト `cmd.exe`（64bit と 32bit。32bit のプログラムのバッチ ファイルは syswow64 のもので動きます。prefix の Windows 10 ではなく Windows 7 のバージョンを見せ、起動時の著作権の行は Windows 7 の winbrand.dll で出します）、タスク マネージャー `taskmgr.exe`（64bit と 32bit。Ctrl+Shift+Esc で開くのは 64bit のもの。Linux のプロセスも並びます。CPU の使用率は Wine の `pcwum-processor-counters` の pcwum.dll が答えます。「サービス」のボタンは Windows 7 の「サービス」を開きます。「リソース モニター」は、開く先のプログラムを入れていないので何も開きません）、拡大鏡 `Magnify.exe`（「コンピューターの簡単操作」のフォルダ。描画は Wine の magnification.dll（Wine の `dlls-win7-magnifier`）で、Windows 7 の Magnification.dll は Wine の user32 にない win32k の呼び出しで描くので使いません。Windows 7 のバージョンを見せるのでデスクトップ コンポジションがなく、Windows 7 の Basic やクラシックと同じく画面の上にドッキングします。全画面とレンズは使えません））、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`w4w extract-win7` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad、コマンド プロンプト、タスク マネージャー）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の `urlmon-unc-intranet`（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。フォルダも Windows 7 と同じく英語の名前（Accessories、Games）で作り、desktop.ini で日本語の名前を付けます（最初のログオンでスタート メニューのよく使うプログラムに入る電卓などを、Windows 7 はこの英語のパスで探します）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine `comctl32-treeview-width-after-custom-draw`、`win32u-drawcaptiontemp-pushed-dither`）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の `setupapi-win7-network-components` が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の `control-win7-system-page` が渡します |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 | `Resources\Themes\*.theme`、`Resources\Ease of Access Themes\*.theme`、`Web\Wallpaper`、`Globalization\MCT`（国のテーマ。日本語なら「日本」）、`PhotoMetadataHandler.dll`、`mctres.dll` | 個人設定のテーマの一覧と背景の画像（Wine の prefix の小文字の `windows\resources\themes` に置きます。前の版が作った `Resources\Themes` はそこへ移します）。PhotoMetadataHandler.dll は画像の縮小版を作るクラスで、Windows 7 と同じくサムネイルのキャッシュの代理プロセス（dllhost.exe）で動きます（その結果のビットマップを Wine の `combase-rpcss-cross-process-calls-one-surrogate` が別のプロセスへ渡します）。mctres.dll は国のテーマの名前。`w4w win7 stage` が国のテーマを Windows 7 の既定と同じく `InstalledThemes\MCT` に登録します |
 
@@ -138,7 +139,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   リンクが消えました）。Windows エクスペリエンス インデックスは評価を実行していない Windows 7 と同じく「システムの評価を利用できません。」
   です（ページの裏のスレッドが評価の文字列とビットマップを COM で窓のスレッドに渡し、その受け取りを Wine の `combase-hbitmap-inproc-unmarshal` が直します。
   前は「システムの評価を取得しています」のままでした）。WinSAT とその「パフォーマンスの情報とツール」は入れていないので、そのリンクは何も
-  開きません。Windows 7 の左にある「デバイス マネージャー」は mmc.exe が無いので出ません。
+  開きません。左の「デバイス マネージャー」は Windows 7 の管理コンソール（mmc.exe）で開きます。
 - ディスプレイ: 上の表の `Display.dll` と `shgina.dll` を同じく置き、`registry-settings.reg` に入れます（コントロール パネルの項目、
   デスクトップの右クリックの「画面の解像度」）。どちらも Windows 7 のコントロール パネルの窓（スタート メニューの「コントロール
   パネル」）の中のページです。窓の中の絵は 32bit のビットマップを縮めたもので、Wine の `user32-win7-stretch-keeps-alpha` がアルファを残して縮めます（前は窓が
@@ -158,8 +159,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   すぐ反映され、開いている窓（ほかのプログラムのものも）はクライアント領域の大きさを保ったまま枠が変わります（Wine の `shcore-create-thread-with-handle`、`dlls-win7-window-color-preview`、`win32u-refit-frames`）。
   プレビューも Windows 7 と同じに描きます（`dlls-win7-window-color-preview`）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の `shell32-win7-open-control-panel`。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも `shell32-win7-open-control-panel` です）。「ウィンドウの色とデザイン」での変更は個人設定に「未保存のテーマ」として
   出ます。テーマを適用すると、デスクトップの壁紙と色はログオンし直さなくてもすぐ変わります（Wine の `win32u-win7-reload-sys-colors`、`user32-ordinal-2000`）。.theme・.themepack のファイルを開くと（ダブルクリック）、Windows 7 と同じく個人設定の窓が開いてそのテーマが当たります（Wine の
-  `shell32-win7-control-rundll-fields`、`control-win7-name`、`shell32-win7-cp-item-commands`。desk.cpl とテーマの適用は `C:\w7\w7-control.exe` が Windows 7 の DLL で動かします）。**既知の制限**: そのとき開く
-  個人設定の窓の下の段（背景、色、サウンド）は前のテーマのままです（一覧の選択は新しいテーマ。開き直すと合います）。「ClearType テキストの調整」は Windows 7 の
+  `shell32-win7-control-rundll-fields`、`control-win7-name`、`shell32-win7-cp-item-commands`。desk.cpl とテーマの適用は `C:\w7\w7-control.exe` が Windows 7 の DLL で動かします。
+  個人設定の一覧と下の段も、開いたテーマのものになります: `control-win7-theme-file-page`）。「ClearType テキストの調整」は Windows 7 の
   cttune.exe を開き、選んだ設定（ClearType か標準、並び、コントラスト）を `HKCU\Control Panel\Desktop` に書きます。その後に
   起動したプログラムから効き（標準にしたときも、Wine の `win32u-shell-standard-smoothing` がセッションの fontconfig より優先します）、動いているシェルは次の
   ログオンからです。「詳細設定」は
@@ -238,8 +239,12 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   のページ（powercpl.dll）は、実機と同じく「お気に入りのプラン」にバランスと省電力、「追加のプラン」に高パフォーマンスを出します
   （プランの「パーソナリティ」の値は、実機と同じく既定のプランの GUID です。Wine の `powrprof-power-plans`。バッテリ メーターの Flyout のキーは
   `w4w win7` が実機と同じく入れます）。
-  「管理ツール」は空のフォルダーです（Windows 7 の項目は mmc のスナップイン（コンピューターの管理、サービス、イベント ビューアー、
-  タスク スケジューラなど）か、Wine に無いもの（ODBC の odbcad32、メモリ診断、iSCSI、PowerShell）を開くので入れていません）。
+  「管理ツール」には「サービス」だけがあります。ほかの項目（コンピューターの管理、イベント ビューアー、タスク スケジューラ、ODBC、メモリ診断、
+  iSCSI、PowerShell など）は、開くものが Wine に無いので入れていません。
+- 管理コンソール: 「サービス」と「デバイス マネージャー」は Windows 7 の mmc.exe です。サービスは Wine のもので、開始、停止、スタートアップの種類の
+  変更ができます。プロパティの「回復」の設定は保存されず、「依存関係」のタブ（WMI を使います）と「拡張」の表示はありません。
+  デバイス マネージャーに出るのは Wine が持つデバイスです。デバイスの種類の名前とアイコンは Windows 7 の登録から入れます
+  （クラスのインストーラーとフィルターは入れません）。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の `kernelbase-calendar-date-functions` がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も `kernelbase-calendar-date-functions` で Windows 7 に
@@ -365,6 +370,12 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   `C:\xp\linux-apps\relaunch.tsv` に名前・コマンド・アイコンを書き、proxy が Windows 7 の shell32 と同じ窓のプロパティ
   （AppUserModel の RelaunchCommand、RelaunchIconResource、RelaunchDisplayNameResource）に付けます。以前は題が "proxy" でした）。
 - Linux のトレイアイコン（StatusNotifierItem と XEmbed）は、Windows 7 の通知領域に出ます（Wine の `shell32-external-win7-notify-icon`）。
+- 自動起動: Run キー（全ユーザーの 64bit と 32bit、ユーザー）と「スタートアップ」のフォルダのプログラムを、ログオンごとに
+  1 回起動します（Wine の `wineboot-win7-session-info`。前は RunOnce だけでした）。付箋は、開いたままログオフすると次のログオンで
+  また開きます。
+- 「バージョン情報」（`ShellAbout`）は、どのプログラムでも Windows 7 のものが開きます
+  （Wine の `comctl32-win7-shell-controls-in-programs`、`kernelbase-win7-about-version`）。使用者の名前は、レジストリに
+  無ければ `w4w win7` がログイン名を入れます。
 - サウンド: XP のシェルと同じく、ログオン、ログオフ、終了（シャットダウンと再起動）でサウンド スキームの音を鳴らします
   （`session/playsound.c`）。起動してから最初のログオンは Windows 7 の起動音（`imageres.dll` のもの。「サウンド」の
   「Windows スタートアップのサウンドを再生する」が切ってあれば鳴らしません）、2 回目からはログオンの音です。
@@ -467,6 +478,7 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
 - 自動再生（CD や USB メモリを入れたときのダイアログ）はありません。Windows 7 のダイアログは DirectUI の窓で、XP のように
   Windows 自身のダイアログのテンプレートを使って出すことができないためです（Windows 7 は autorun.inf を直接は実行しないので、
   Windows 2000 のような AutoRun だけの形にもしていません）。今後の候補です。
+- Snipping Tool で「名前を付けて保存」のボタンを押すと、その下のキャンバスにペンの点が付くことがあります（保存したファイルには入りません）。
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
@@ -487,10 +499,6 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
   すぐ変わります。「スクリーン セーバー」は Windows 7 の「スクリーン セーバーの設定」で、一覧、プレビュー、設定、待ち時間、
   「再開時にログオン画面に戻る」が Windows 7 と同じく保存されます（Wine の `win32u-screen-saver-secure`、`winex11-external-screen-saver-setting`、`winex11-external-child-of-other-process`、`comctl32-win7-sheet-button-pressed`。`.scr` は `w4w win7 stage` が置きます）。
   プレビューの窓にはスクリーン セーバーが別のプロセスから自分の窓を入れ、「ブランク」も Windows 7 と同じく黒く出ます（`win32u-win7-other-process-children`）。
-- ペイントとワードパッドのリボンは、タイトルバーの下に 23 px の何も無い帯を残します。Windows 7 のクラシックでは、リボンが
-  クイック アクセス ツール バーをタイトルバーに出し、帯はありません。リボンはそのために uxtheme の序数 85 番
-  （`ClassicWndProc`。公開シンボルの名前）に枠のメッセージとリボン自身のオブジェクトを渡しますが、その取り決めは公開されて
-  おらず、Wine の uxtheme の 85 番は XP の番号の `GetWindowTheme` です。
 - Windows 7 のゲーム（ソリティアなど）は、効果音（.wma）を Windows Media の読み込み（wmvcore）で開くので、Wine が GStreamer と
   組んでビルドされ、ASF と WMA を読むプラグインがある必要があります（`scripts/setup.sh` が入れ、`wine/build.sh` は GStreamer が
   無いと止まります）。ソリティアなどのカード ゲームと上海、マインスイーパは、窓の中の子窓に Direct3D で描くので、Wine が

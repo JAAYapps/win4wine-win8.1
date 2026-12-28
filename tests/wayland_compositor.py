@@ -17,11 +17,16 @@ applications):
 - X shapes (Wine's window regions) and exact pixel positions at scale 1.5,
   read from the output (the nested compositor's window on DISPLAY)
 - Wine's override-redirect windows (tooltips) leaving a Linux window the keyboard
+- override-redirect windows in X's order, also when the lower one is shown later
 - a Linux window minimized and activated again within milliseconds
 - the owner of a modal dialog, clicked or chosen: the dialog keeps the keyboard
 - the taskbar's activation after a click out of the Start menu, dropped
 - pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
 - "kill ID PID": ends the window's process only when PID is that process
+- the pointer from an X window into a Wayland window: X knows where it went
+- a Wine window that does not answer: in hung.tsv after the user turned to it, its ghost in its place
+  until it answers, with the keyboard and where the ghost was moved to
+- hung.tsv: a Linux window that does not answer after "close", until it answers or goes
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -148,6 +153,11 @@ def run(d, ipc):
     def focus():
         f = d.get_input_focus().focus
         return f.id if hasattr(f, 'id') else f
+
+    def move(x, y):
+        """The pointer of the nested compositor's output to pixel X Y."""
+        subprocess.run([sys.executable, '-c', MOVE, str(x), str(y)], check=True)
+        time.sleep(.1)
 
     def click(x, y):
         """A click at X, Y of the output (the pointer of DISPLAY; a press right after
@@ -545,6 +555,17 @@ def run(d, ipc):
     root.change_attributes(event_mask=0)
     app.unmap(); frame.unmap(); wineapp.unmap(); d.flush()
 
+    # Menus and tooltips keep X's order: the lower one, shown last, stays below.
+    low = make('low', 600, 300, 200, 120, cls='Tip', hwnd=0x71, pixel=0xc02020, override=True, mapped=False)
+    high = make('high', 640, 330, 60, 60, cls='Tip', hwnd=0x72, pixel=0x20c020, override=True)
+    wait(lambda: shown(660, 350) == 0x20c020, 'menus: the upper one', show=lambda: hex(shown(660, 350)))
+    low.map(); d.flush()
+    wait(lambda: shown(620, 310) == 0xc02020, 'menus: the lower one', show=lambda: hex(shown(620, 310)))
+    time.sleep(.3)
+    assert stacking().index(low.id) < stacking().index(high.id) and shown(660, 350) == 0x20c020, \
+        ('menus: the order on the screen', hex(shown(660, 350)), stacking())
+    low.destroy(); high.destroy(); d.flush()
+
     # pids.tsv: each Linux window's process (Task Manager's "Go To Process"),
     # as the X server and the compositor know it, not as the client says
     # (_NET_WM_PID); Wine's windows are not in it; a closed window's line goes.
@@ -585,6 +606,20 @@ def run(d, ipc):
         try:
             wid = wait(wayland_id, 'a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
             wait(lambda: pids().get(wid) == str(client.pid), 'pids.tsv: a Wayland client', show=pids)
+            # Out of an X window (a Wine tooltip or taskbar button) into the
+            # Wayland one: X's pointer goes along (Wine asks where it is), and
+            # does not stay where the last motion in the window was.
+            box = next(line.split() for line in read('geometry.tsv').splitlines() if line.startswith(wid))
+            inside = int(box[1]) + int(box[3]) // 2, int(box[2]) + int(box[4]) // 2
+            button = make('button', 20, 20, 60, 40, cls='Button', hwnd=0x777, override=True)
+            move(30, 30)
+            move(40, 40)
+            wait(lambda: (root.query_pointer().root_x, root.query_pointer().root_y) == (40, 40), 'pointer in the X window')
+            move(*inside)
+            wait(lambda: abs(root.query_pointer().root_x - inside[0]) <= 1
+                 and abs(root.query_pointer().root_y - inside[1]) <= 1, 'pointer in the Wayland window',
+                 show=lambda: (root.query_pointer(), inside))
+            button.unmap(); d.flush()
         finally:
             client.terminate()
             client.wait(10)
@@ -631,6 +666,99 @@ def run(d, ipc):
     else:
         print('kill: no foot, a Wayland client is not checked')
     wait(lambda: pids().get(f'{mine.id:x}') == str(os.getpid()), 'kill: the other windows stay', show=pids)
+
+    # hung.tsv: a window that is asked to close and does not answer the ping
+    # after it within a second, as "ID 0 CLOSES 0", until it answers or goes.
+    # Neither one that answers but stays open, nor one that knows no pings.
+    def hung():
+        return {line.split('\t')[0]: line.split('\t')[1:] for line in read('hung.tsv').splitlines()} \
+            if (ipc / 'hung.tsv').exists() else {}
+
+    clients = {}
+    try:
+        for kind, program in (('answers', XPING), ('no pings', XCLIENT)):
+            client = subprocess.Popen([sys.executable, '-c', program], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True,
+                                      env=dict(os.environ, DISPLAY=d.get_display_name()))
+            clients[f'{int(client.stdout.readline()):x}'] = client
+        xid, silent = clients
+        if foot:
+            client = subprocess.Popen([foot, '--config=/dev/null', f'--app-id={app_id}', 'sleep', '600'], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wid = wait(wayland_id, 'hung: a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
+            clients[wid] = client
+        wait(lambda: all(c in listed() for c in clients), 'hung: the clients are tasks',
+             show=lambda: (listed(), {c: p.poll() for c, p in clients.items()}, [hex(c) for c in stacking()]))
+        command(f'close {xid}')
+        time.sleep(1.5)
+        assert not hung() and clients[xid].poll() is None, ('hung: a window that answers', hung())
+        stopped = [c for c in clients if c != silent]
+        for client in clients.values():
+            client.send_signal(signal.SIGSTOP)
+        time.sleep(.2)
+        # (a window without WM_DELETE_WINDOW is not asked but killed by the X server)
+        for c in stopped:
+            command(f'close {c}')
+        wait(lambda: sorted(hung()) == sorted(stopped), 'hung: the stopped windows', 4, show=hung)
+        assert hung()[xid] == ['0', '1', '0'], hung()
+        command(f'close {xid}')
+        wait(lambda: hung()[xid] == ['0', '2', '0'], 'hung: asked again', 4, show=hung)
+        until = time.monotonic() + 11  # wlroots gives a ping up after 10 seconds
+        while time.monotonic() < until:
+            assert sorted(hung()) == sorted(stopped), ('hung: still stopped', hung())
+            time.sleep(.1)
+        clients[xid].send_signal(signal.SIGCONT)
+        wait(lambda: xid not in hung(), 'hung: it answers again', 4, show=hung)
+        if foot:
+            assert wid in hung(), hung()
+            clients[wid].kill()
+        wait(lambda: not hung(), 'hung: the killed window goes', 4, show=hung)
+    finally:
+        for client in clients.values():
+            client.kill()
+            client.wait(10)
+
+    # A Wine window whose thread hangs: pinged when it becomes active, listed
+    # with its HWND, then covered by the ghost that the proxy names in
+    # ghosts.tsv, until it answers.
+    client = subprocess.Popen([sys.executable, '-c', XPING, '0x9a'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ, DISPLAY=d.get_display_name()))
+    ghost = None
+    try:
+        wine = d.create_resource_object('window', int(client.stdout.readline()))
+        wid = f'{wine.id:x}'
+        wait(lambda: focus() == wine.id, 'ghost: the Wine window is active', show=focus)
+        time.sleep(1.5)
+        assert not hung(), ('ghost: it answers', hung())
+        client.send_signal(signal.SIGSTOP)
+        click(350, 350)
+        wait(lambda: hung() == {wid: ['9a', '0', '0']}, 'ghost: listed', 4, show=hung)
+        (ipc / 'ghosts.tsv').write_text('9b 9a\n')
+        ghost = make('ghost', 300, 300, 200, 100, cls='Ghost', hwnd=0x9b)
+        wait(lambda: hung() == {wid: ['9a', '0', '1']} and focus() == ghost.id, 'ghost: in its place, active', 4,
+             show=lambda: (hung(), focus()))
+        wait(lambda: stacking().index(wine.id) < stacking().index(ghost.id), 'ghost: above', 4, show=stacking)
+        ghost.configure(x=420, y=360)
+        d.flush()
+        wait(lambda: geometry(ghost)[:2] == (420, 360), 'ghost: moved', 4, show=lambda: geometry(ghost))
+        client.send_signal(signal.SIGCONT)
+        wait(lambda: not hung() and focus() == wine.id and geometry(wine)[:2] == (420, 360),
+             'ghost: the window is back where it was', 4, show=lambda: (hung(), focus(), geometry(wine)))
+        ghost.destroy()
+        ghost = None
+        d.flush()
+        # A ghost that goes first (the program was ended) leaves nothing behind.
+        client.send_signal(signal.SIGSTOP)
+        click(450, 400)
+        wait(lambda: wid in hung(), 'ghost: listed again', 4, show=hung)
+        client.kill()
+        wait(lambda: not hung(), 'ghost: the ended program goes', 4, show=hung)
+    finally:
+        if ghost:
+            ghost.destroy()
+            d.flush()
+        client.kill()
+        client.wait(10)
     mine.unmap(); d.flush()
     wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
 
@@ -648,6 +776,31 @@ print(w.id, flush=True)
 sys.stdin.read()
 '''
 
+XPING = '''import sys
+from Xlib import X, Xatom, display
+from Xlib.protocol import event
+d = display.Display()
+root = d.screen().root
+w = root.create_window(300, 300, 200, 100, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
+                       background_pixel=0x208040)
+w.set_wm_name('xping')
+w.set_wm_protocols([d.intern_atom('WM_DELETE_WINDOW'), d.intern_atom('_NET_WM_PING')])
+if len(sys.argv) > 1:  # stands for a Wine window with this HWND
+    w.set_wm_normal_hints(flags=3, x=300, y=300, width=200, height=100)
+    w.change_property(d.intern_atom('_MOTIF_WM_HINTS'), d.intern_atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+    w.change_property(d.intern_atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, b'App')
+    w.change_property(d.intern_atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [int(sys.argv[1], 16)])
+w.map()
+d.sync()
+print(w.id, flush=True)
+while True:
+    e = d.next_event()
+    if e.type == X.ClientMessage and e.data[1][0] == d.intern_atom('_NET_WM_PING'):
+        root.send_event(event.ClientMessage(window=root, client_type=e.client_type, data=e.data),
+                        event_mask=X.SubstructureNotifyMask | X.SubstructureRedirectMask)
+        d.flush()
+'''
+
 CLICK = '''import sys, time
 from Xlib import X, display
 from Xlib.ext import xtest
@@ -660,6 +813,14 @@ xtest.fake_input(d, X.ButtonPress, 1)
 d.sync()
 time.sleep(.05)
 xtest.fake_input(d, X.ButtonRelease, 1)
+d.sync()
+'''
+
+MOVE = '''import sys
+from Xlib import X, display
+from Xlib.ext import xtest
+d = display.Display()
+xtest.fake_input(d, X.MotionNotify, x=int(sys.argv[1]), y=int(sys.argv[2]))
 d.sync()
 '''
 

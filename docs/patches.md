@@ -132,6 +132,14 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `kernelbase-replacefile-keep-attributes` | kernelbase: `ReplaceFile` で入れ替えたファイルに、元のファイルの属性を残す（Windows 7 SP1 で、隠し・システム・一時の組み合わせを測った。`tests/replace-attributes.c`）。前は新しいファイルの属性になり、Windows 7 のシェルが隠しの一時ファイルに書いて入れ替えるショートカット（「新規作成」の「ショートカット」）が見えなくなっていた | すべてのプログラム |
 | `server-keep-window-dpi` | server: プログラムを起動するたびに画面全体が描き直されることがあるのを直す。ドライバーがデスクトップの大きさを DPI なしで設定すると、サーバーが DPI を 0 と覚え、次のプログラムには大きさが 0 に見えて、また設定し直していた。起きるかどうかはセッションの起動の順番による | なし |
 | `win32u-track-mouse-leave-over-other-window` | win32u: TrackMouseEvent を頼まれたとき、カーソルが別の窓の上にあれば、すぐに WM_MOUSELEAVE を送る。`win32u-mouse-leave-over-other-windows` でカーソルの下の窓をすべての窓から探すようにした後、「追跡する窓の中にいない」の判定が当たらなくなっていた。Windows 7 のスタートボタンから素早く離れたときや、重いときにスタートメニューを閉じた後、ボタンが光ったままになっていた | なし |
+| `quartz-vmr7-null-notify` | quartz: VMR-7 の既定のサーフェス アロケーターで `AdviseNotify(NULL)`（通知の解除）を受け付ける。XP の Windows Media Player 9 が動画を開く途中で呼び、NULL を読んでどの動画でも落ちていた | なし |
+| `quartz-graph-built-by-other-thread` | quartz: スレッドを持たないグラフ（`CLSID_FilterGraphNoThread`）に、作ったのと別のスレッドからフィルターを足すとき、スレッドを持つグラフと同じ共有のスレッドでフィルターを作る。Windows 2000 の Windows Media Player はすぐ終わるスレッドでファイルを開くので、映像の窓が一緒に消え、白い四角だけが見えていた | なし |
+| `ole32-single-writer-storage` | ole32, coml2: 書き手 1 つで読み手を許す直接モードの複合ファイル（`STGM_DIRECT_SWMR`）の作成と `IDirectWriterLock` を実装する。Windows 7 の付箋がこのファイルを作れず、起動してすぐ終わっていた（結果は Windows 7 と 2 プロセスのプローブで比べた） | なし |
+| `kernel32-unregister-recovery-callback` | kernel32: `UnregisterApplicationRecoveryCallback` を実装する（S_OK を返すだけ。登録のほうも何もしない）。Windows 7 の付箋が、閉じるときに落ちていた | なし |
+| `msdrm-window-protected` | msdrm: `DRMIsWindowProtected` を実装する（保護された窓は無いと答える）。Windows 7 の Snipping Tool が、切り取った直後に落ちていた | なし |
+| `win32u-surrogate-pairs` | win32u, winex11, gdi32: サロゲート ペア（U+10000 以上の文字）を 1 文字として幅を計算し、描く。前は半分ずつフォントを引いて、必ず「□□」になっていた（ファイル名の「𠮷」、Windows 7 の電卓の「1/x」のキー）。フォントに無い文字は「□」1 つになる | なし |
+| `kernelbase-get-file-mui-path` | kernelbase: `GetFileMUIPath`（ファイルの言語別ファイルの場所）を実装する。前はスタブ。Windows 7 の管理コンソールが、使う言語のコンソール（`ja-JP\services.msc`）を開くのに使う。87 通りの呼び出しで Windows 7 と同じ結果 | なし |
+| `services-query-failure-actions` | sechost, services: サービスの「回復」の設定の問い合わせに「なし」と答える。前は失敗し、Windows 7 の「サービス」でプロパティが開かなかった。設定の保存と実行は、前と同じくしない | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -178,6 +186,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-external-activate-below-topmost` | win32u: 閉じた（最小化した）窓の次にアクティブにする窓を選ぶとき、タスクバーやデスクトップなどのツール ウィンドウより、普通の窓を先にする。前は、常に手前に表示されるタスク マネージャーを閉じるとタスクバーが選ばれ、どの窓もアクティブにならなかった（続けて Alt+F4 を押すと「コンピュータの電源を切る」が出た） | 外部シェル |
 | `win32u-end-menu-of-minimized-window` | win32u: 窓を最小化したら、その窓（子の窓を含む）が開いたメニューを閉じる。メニューを開いたまま Win+D を押すと、メニューだけがデスクトップに残り、次のメニューも開けなかった。Windows 7 SP1 で、Win+D では閉じ、ほかの窓が開くだけ（Win+E）では閉じないことを確認 | 外部シェル |
 | `ntdll-program-windows-version` | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
+| `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
@@ -230,6 +239,8 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `user32-external-xp-caption-animation` | user32, win32u: XP と Windows 2000 の最小化・最大化・元に戻すときのタイトルバーのアニメーション（DrawAnimatedRects の IDANI_CAPTION、タスク バンドとの間を 200 ms で動く）。SPI_GETANIMATION と SPI_SETANIMATION は WindowMetrics\MinAnimate を読み書きする（Windows と同じく既定はオン。Wine 全体）（AshesTom） | あり（XP と Windows 2000 のセッション） |
 | `user32-external-caption-animation-frames` | user32・win32u: 最大化やタスクバーのアニメーションで、飛んでいくタイトルバーを 1 コマずつ画面に出す。前は描いても送られず、途中の幅で止まって見えた | 外部シェル |
 | `winex11-external-keep-shared-memory` | winex11: 使い終わった描画用の共有メモリを 3 個・合計 20 MB・30 秒まで残して使い回す | 外部シェル |
+| `winex11-external-owned-window-stays-active` | winex11: 窓を出した直後に、その窓を持ち主とする窓を出したとき、ウィンドウ マネージャーが持ち主をアクティブにした通知（`_NET_ACTIVE_WINDOW`）が遅れて届いても、まだ画面に出ていない方の窓を前面のままにする。XP のログオフの確認（暗くした画面の上のダイアログ）は、アクティブでなくなると閉じるので、X11 のセッションで 2 回目から出なかった | 外部シェル |
+| `win32u-external-xp-system-menu-marks` | win32u: システム メニューの印（最小化・最大化・閉じるなど）の大きさと位置、文字の始まりを XP と同じ画素にする（文字が印にくっついていた）。文字は、チェックの幅と印の幅の広いほうの後から始まり、印のある行は 1 px 下。XP の実機（日本語、96 DPI）と、メニューの左 40 px が一致 | あり（クラシックのポップアップ メニュー） |
 | `win32u-winex11-external-maximize-in-one-step` | win32u・winex11: 最大化・復元した窓は、描き終わってから位置・大きさと中身をまとめて画面に出す。前は真っ白や描きかけの窓全体を 4〜5 回送っていた。待つのは `win32u-external-hold-unpainted-surface` と同じ 300 ms まで | 外部シェル |
 | `win32u-external-no-half-painted-window-at-setcursor` | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 | `win32u-winex11-external-live-border-drag` | win32u・winex11: 枠をドラッグして大きさを変えるとき、前の絵を新しい大きさに合わせてすぐ出す（枠とタイトルバーのボタンは新しい端に、間は隣の画素を延ばす）。縮めるときは絵が画面に出てから窓を縮め、それまで古い端は隠す。背景は描くときに消し、100 ms 描いていなければその場で描く。前は伸びた部分が描かれるまで白く、XP のフォルダーのサイドバーとロゴがちらついた。X サーバーでは（Xwayland を除く）、画面に見せる大きさとプログラムに知らせる大きさを分ける。画面には、最後に描いた絵をポインターの位置に合わせた大きさで 12 ms ごとに出し（プログラムが描いている途中でも）、プログラムには、前の大きさの処理が終わって 40 ms 後か、メッセージが無いときに知らせる。大きさを変えるとマウスの捕捉を放すプログラム（XP のタスク マネージャ）でも、枠が最後までポインターに付いてくる | 外部シェル |
@@ -272,6 +283,7 @@ XP と ReactOS のテーマ（形式 3）では挙動は変わりません。
 | 名前 | 内容 | opt-in |
 |---|---|---|
 | `uxtheme-external-window-frames` | uxtheme, user32: テーマ付きのウィンドウの枠を描く | あり |
+| `uxtheme-external-region-returns` | uxtheme: プログラムが自分で付けた窓の形を外したら、テーマのタイトルバーの丸い角を付け直す。タイトルバーを隠す Windows Media Player 9 が一時的に出すとき、角が四角く残っていた | なし |
 | `uxtheme-external-caption-region` | uxtheme: caption の形で窓の形を決める | あり |
 | `uxtheme-external-partial-frame-repaint` | uxtheme, user32: Luna の枠を必要な部分だけ描き直す | あり |
 | `uxtheme-external-caption-help-button` | user32, uxtheme: caption のヘルプボタンを出して追う | あり |
@@ -383,6 +395,15 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `user32-external-win7-control-class-version` | user32: Windows 7 の comctl32（`ntdll-external-win7-comctl32`）のクラスに、Wine のものと別の版の名前（`6.0.7601.2982!`）を付ける。前はどちらも同じ名前で、先に登録したほうだけが残り、リスト ビューを使うプログラムの「開く」の一覧が空だった（`tests/list-view-classes.c`） | Windows 7 のシェル |
 | `win32u-external-win7-icon-size-dpi` | win32u: Windows 7 のシェルでは、大きいアイコンの寸法（SM_CXICON）を DPI に合わせる（`win32u-external-xp-dpi` は XP と同じ 32 に固定していた）。125% でタスクバーが 48 ピクセルになり、時計に日付も出る（参照用の Windows 7 と同じ高さ） | Windows 7 のシェル |
 | `win32u-external-win7-menu-bitmap-alpha` | win32u: メニューの項目のビットマップがアルファを持つとき（32bit の DIB セクション）、アルファで重ねて描き、選択中も反転しない。デスクトップのメニューの「画面の解像度」と「個人設定」のアイコンが、黒い下地で出て、マウスを乗せると色が反転していた | Windows 7 のシェル |
+| `ntdll-comdlg32-win7-file-dialog-wine-controls` | ntdll, comdlg32: Wine の「開く」「名前を付けて保存」（`GetOpenFileName`）を comdlg32 自身の activation context で作り、Wine の DLL 自身の context では Windows 7 のプログラムの中でも comctl32 を Wine のものにする。ペイントは UIRibbon.dll の中からこのダイアログを呼ぶので、Windows 7 の ComboBoxEx32 が Wine の ComboBox を抱え、ファイル名の入力欄の幅が 0 になっていた（打った文字が見えない。場所の一覧も空） | あり（`WIN4WINE_SHELL=win7`） |
+| `dwmapi-win7-programs-no-composition` | dwmapi: Windows 7 のシェルでは、Windows 8.1 以降への対応を宣言していないすべてのプログラムに、DwmIsCompositionEnabled が FALSE を返す（Windows 7 ベーシックと同じ。前は w7-explorer.exe だけ）。ペイントとワードパッドのリボンが、ガラスのタイトルバーの分だけ下がって空の帯を残していた | あり（`WIN4WINE_SHELL=win7`） |
+| `uxtheme-win7-ribbon-title-bar` | uxtheme: ペイントとワードパッドのクイック アクセス ツール バーをタイトルバーに出す。UIRibbon.dll が窓のプロパティに置くオブジェクトに、枠を描くときの配置と描画、当たり判定、マウスを任せる（呼び出しは Windows 7 SP1 のペイントで記録した） | あり（`WIN4WINE_SHELL=win7`、64bit のプログラム） |
+| `uxtheme-win7-ribbon-classic-title-bar` | uxtheme: 「Windows クラシック」でも、ペイントとワードパッドのクイック アクセス ツール バーをタイトルバーに出す。リボンがクラシックでだけ呼ぶ序数 85 番を実装した（呼び出しと矩形は Windows 7 SP1 のペイントで記録した） | あり（`WIN4WINE_SHELL=win7`、64bit のプログラム） |
+| `user32-win7-ordinal-2002` | user32: Windows 7 の wisptis.exe が 1 回呼ぶ序数 2002 を足し、FALSE を返す（タブレットの無い Windows 7 と同じ）。無いと wisptis.exe が落ち、Snipping Tool が起動しなかった | なし |
+| `wineboot-win7-session-info` | wineboot: Windows 7 の explorer.exe が「Run キーとスタートアップを実行した」と印を付けるキー（`Explorer\SessionInfo\セッション`）を、ログオンごとに空で作る。無いと explorer.exe は RunOnce のほかを何も起動しなかった | あり（`WIN4WINE_SHELL=win7`） |
+| `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
+| `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
+| `user32-win7-window-activation-context` | user32: ウィンドウの処理を、そのウィンドウを作ったときのアクティブ化コンテキスト（コモン コントロール 6 の指定）で実行する。Windows 7 の mmc.exe はメイン ウィンドウを作る間だけコンテキストを有効にするので、前は中のツリーや一覧が Wine のバージョン 5 になり、「新しいドキュメントを作成できません」で止まった | Windows 7 のシェル。.exe の中のマニフェストから作ったコンテキストだけ |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 
@@ -430,6 +451,8 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | `shcore-create-thread-with-handle` | shcore, shlwapi: `SHCreateThreadWithHandle`（shlwapi の序数 615。記載あり）。`SHCreateThread` と同じで、作ったスレッドのハンドルを呼び出し元に渡す。Windows 7 の「ウィンドウの色とデザイン」（themeui）は、寸法・フォント・アイコンの間隔・フラットなメニューをこれで作ったスレッドから `SystemParametersInfoW` で設定する（参照機で themeui のインポートの記録で確かめた）。前は序数が無く、「適用」は「お待ちください」を出してレジストリの配色だけを書き、寸法が変わらなかった | すべてのプログラム |
 | `dwmapi-win7-theme-apply` | dwmapi: 64bit の DwmpRestartComposition（序数 103）と DwmpSetAssessmentUsage（序数 120）を S_OK に（デスクトップ ウィンドウ マネージャーが無いので、することはない。引数は読まない）。Windows 7 の個人設定がテーマを当てるときに呼び、stub で閉じていた | 64bit のプログラム（Windows 7 の themeui.dll） |
 | `shell32-win7-cp-item-commands` | shell32: Windows 7 の `IOpenControlPanel::Open`（`shell32-win7-open-control-panel`）で、クラスに `Shell\Open\Command` のある項目（サウンド、マウス、キーボード、地域と言語、日付と時刻）はそのコマンドを、ページがあれば後ろに「 ,ページ」を付けて動かす（参照機の Windows 7 で調べた動き）。前はどれもコントロール パネルの窓で開き、個人設定の「サウンド」と「マウス ポインターの変更」が警告の印の窓になっていた。.theme・.themepack: ページが `?` で始まるもの（desk.cpl の `?Theme=パス`）と desk.cpl の `/Action:` は、`w4w win7 stage` が置く `C:\w7\w7-control.exe`（Wine の control.exe の複製で、Windows 7 の DLL を使う）で動かす。themeui が Windows 7 の shell32 にしかないクラスを作り、スライド ショーのテーマのときは rundll32 で落ちていた | Windows 7 のシェル |
+| `shell32-win7-applet-wait-answers` | shell32: Windows 7 のアプレットを `w7-control.exe` で動かして待つ間も、メッセージに答える。答えない窓 1 つにつき 2 秒、テーマの適用が止まっていた（.theme を開くと 6 秒） | なし |
+| `control-win7-theme-file-page` | control: .theme・.themepack を開くとき、先に個人設定を開いてから desk.cpl に渡し、適用が終わったら個人設定に `WM_THEMECHANGED` を送る。下の段（背景、色、サウンド）が前のテーマのままで、一覧も選んだテーマの所へ動かなかった | なし |
 | `shell32-win7-desktop-icons` | shell32: Windows 7 の「デスクトップ アイコンの設定」（個人設定の「デスクトップ アイコンの変更」。desk.cpl が `shell32-display-html-extensions` のオブジェクトに `IShellPropSheetExt` を求めて足すページ）。テンプレートと文字列は Windows 7 の shell32.dll.mui から。表示の切り替え（`HideDesktopIcons\NewStartPanel` と `ClassicStartMenu`）、アイコンの変更と既定値に戻す（HKCU の `Explorer\CLSID\{CLSID}\DefaultIcon`、ごみ箱は Full・Empty）、テーマによる変更の許可を参照機と同じ値で書き、デスクトップを F5 で更新する | Windows 7 のシェル |
 | `shell32-win7-pick-icon` | shell32: Windows 7 のシェルの `PickIconDlg`（記載あり）で、Windows 7 の「アイコンの変更」（shell32.dll.mui のダイアログ 1060）を出す。ファイルのアイコンの一覧（今のものを選ぶ。負の番号はリソースの ID）、参照（フィルターは文字列 9020）、アイコンの無いファイルの知らせ（8721）。「既定値に戻す」は出さない（参照機の「デスクトップ アイコンの設定」から開いたときと同じ）。前は stub で何も出なかった | Windows 7 のシェル（ほかは stub のまま） |
 | `win32u-uxtheme-win7-metrics-as-given` | win32u, uxtheme: Windows 7 のシェルでは、ウィンドウの寸法を Windows 7 と同じ形で返す。サブシステムの版が 6 以上のプログラムには `SPI_GETNONCLIENTMETRICS` の全体の構造体で枠とパディングの枠を分けて（Windows 7 ベーシックで 1 と 4）、古いプログラムには合計を枠に（参照機で 6.1 と 5.2 のプローブで確かめた）。`SPI_SET*` で設定したフォントは、名前の後ろのバイトも含めてそのまま返す。個人設定はテーマの設定する値とこれらをバイトごとに比べ、Windows 7 ベーシックとハイ コントラストのテーマが、当てた直後に開き直すと（再ログインの後も）「未保存のテーマ」になっていた。uxtheme の保存した寸法の戻しは両方の形を受ける。`GetSystemMetrics` も同じく、6 以上のプログラムには SM_CXFRAME をパディングを除いて（ベーシックで 4）、SM_CXPADDEDBORDER をパディング（4）で返す（古いプログラムは 8 と 0。枠の太さはどちらも 8 のまま）。前はすべてのプログラムに 8 と 0。実機と同じ（`tests/frame-metrics.c`） | Windows 7 のシェル |
@@ -451,6 +474,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | `winsta-win7-console-session` | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
 | `winbio-no-units` | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | `vaultcli-no-service` | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
+| `setupapi-win7-device-manager-classes` | setupapi, win32u: Windows 7 の「デバイス マネージャー」で、デバイスの種類にアイコンと訳した名前を出す。画像リストを Windows 7 の comctl32 で作り、画面を調べ直すときにディスプレイとモニターの種類の名前とアイコンを消さない | comctl32 の選択は Windows 7 のシェル。ほかはなし |
 
 ### `win2k`: Windows 2000 のシェル
 
